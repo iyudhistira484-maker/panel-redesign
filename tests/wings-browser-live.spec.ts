@@ -1,7 +1,7 @@
 import { buffer as collect } from "node:stream/consumers";
 import { fromBuffer } from "yauzl";
 import { request as httpsRequest } from "node:https";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -668,7 +668,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     buffer: await readFile(archiveFile),
   });
   const zipResponse = page.waitForResponse(
-    (response) => response.url() === `${fileApi}/unzip-fixture`,
+    (response) => response.url() === `${fileApi}/unzip-stream-fixture`,
   );
   await page.getByRole("button", { name: "Ekstrak ke folder baru" }).click();
   const zipResult = await zipResponse;
@@ -861,9 +861,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     ],
     { timeout: 5000 },
   );
-  const largeBytes = Buffer.alloc(1024 * 1024);
-  for (let offset = 0; offset < largeBytes.length; offset += binaryBytes.length)
-    binaryBytes.copy(largeBytes, offset);
+  const largeBytes = randomBytes(1024 * 1024);
   const largeDigest = createHash("sha256").update(largeBytes).digest("hex");
   const largeName = "browser-stream.bin";
   const streamUrl = `${fileApi}/binary-stream-fixture`;
@@ -939,6 +937,67 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   expect(zipExtracted.size).toBe(2);
   expect(zipExtracted.get(uploadName)).toEqual(uploadedBytes);
   expect(zipExtracted.get(largeName)).toEqual(largeBytes);
+  expect(zipBytes.length).toBeGreaterThan(70000);
+  const largeUnzipUrl = `${fileApi}/unzip-stream-fixture`;
+  await page.getByLabel("Arsip untuk diekstrak").setInputFiles({
+    name: "large.zip",
+    mimeType: "application/zip",
+    buffer: zipBytes,
+  });
+  const lostZip = page.waitForResponse(
+    (response) => response.url() === largeUnzipUrl,
+  );
+  await page.getByRole("button", { name: "Ekstrak ke folder baru" }).click();
+  const lostZipResponse = await lostZip;
+  expect(lostZipResponse.status()).toBe(202);
+  const pendingZip = await lostZipResponse.json();
+  expect(pendingZip).toMatchObject({
+    status: "pending",
+    operationId: expect.stringMatching(/^[a-f0-9]{32}$/),
+  });
+  const largeFolder = `extract-${pendingZip.operationId}`;
+  const largeZipDb = stagingPool();
+  try {
+    await verifyBinary(`${largeFolder}/${largeName}`, largeBytes);
+    await largeZipDb.execute(
+      "UPDATE fixture_zip_operations SET updated_at=CURRENT_TIMESTAMP(6)-INTERVAL 61 SECOND WHERE server_id=? AND operation_id=?",
+      [id, pendingZip.operationId],
+    );
+    const largeCheck = page.waitForResponse(
+      (response) => response.url() === `${fileApi}/reconcile-zip-fixture`,
+    );
+    await check.click();
+    expect(await (await largeCheck).json()).toMatchObject({
+      status: "succeeded",
+      directory: `/fixture-docs/${largeFolder}`,
+      count: 2,
+    });
+    const restored = await page.context().request.get(streamUrl, {
+      params: { name: largeName, directory: `/fixture-docs/${largeFolder}` },
+      maxRetries: 1,
+    });
+    expect(restored.status()).toBe(200);
+    expect(
+      createHash("sha256")
+        .update(await restored.body())
+        .digest("hex"),
+    ).toBe(largeDigest);
+  } finally {
+    await docker(
+      "docker",
+      ["exec", fixtureDaemon, "rm", "-rf", `${binVolume}/${largeFolder}`],
+      { timeout: 5000 },
+    );
+    await largeZipDb.execute(
+      "DELETE FROM client_uploaded_files WHERE server_id=? AND name=?",
+      [id, `${largeFolder}/${largeName}`],
+    );
+    await largeZipDb.execute(
+      "DELETE FROM fixture_zip_operations WHERE server_id=? AND operation_id=?",
+      [id, pendingZip.operationId],
+    );
+    await largeZipDb.end();
+  }
   const oversized = "batch-oversized.bin";
   expect(
     (

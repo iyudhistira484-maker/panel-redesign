@@ -1,3 +1,4 @@
+import type { SpoolZipEntry } from "./fixture-zip";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 export const fixtureFolderName = (name: string) =>
@@ -335,13 +336,13 @@ export class WingsClient {
       if (actual.length !== manifest.length) return "needs_review";
       for (const { name, digest } of manifest) {
         if (!actual.some((entry) => entry.name === name)) return "needs_review";
-        const bytes = await this.fixtureDownload(
+        const result = await this.fixtureDigest(
           id,
           ["fixture-docs", destination],
           name,
+          fixtureBatchLimit,
         );
-        if (createHash("sha256").update(bytes).digest("hex") !== digest)
-          return "needs_review";
+        if (result.digest !== digest) return "needs_review";
       }
       return "succeeded";
     }
@@ -351,15 +352,13 @@ export class WingsClient {
       for (const entry of actual) {
         const expected = manifest.find((item) => item.name === entry.name);
         if (!expected) return "needs_review";
-        const bytes = await this.fixtureDownload(
+        const result = await this.fixtureDigest(
           id,
           ["fixture-docs", pending],
           expected.name,
+          fixtureBatchLimit,
         );
-        if (
-          createHash("sha256").update(bytes).digest("hex") !== expected.digest
-        )
-          return "needs_review";
+        if (result.digest !== expected.digest) return "needs_review";
       }
       const response = await this.#send(
         `${this.#server(id)}/files/delete`,
@@ -377,7 +376,7 @@ export class WingsClient {
   async publishFixtureZip(
     id: string,
     suffix: string,
-    entries: { name: string; bytes: Buffer }[],
+    entries: ({ name: string; bytes: Buffer } | SpoolZipEntry)[],
   ) {
     if (
       !/^[0-9a-f]{32}$/.test(suffix) ||
@@ -404,21 +403,37 @@ export class WingsClient {
           name: pending,
         })
       ).body?.cancel();
-      for (const { name, bytes } of entries) {
-        await (
-          await this.#send(
-            `${files}/write?file=${encodeURIComponent(`${root}/${pending}/${name}`)}`,
-            204,
-            "POST",
-            name.endsWith(".bin")
-              ? Uint8Array.from(bytes).buffer
-              : bytes.toString("utf8"),
-          )
-        ).body?.cancel();
+      for (const entry of entries) {
+        const { name } = entry;
+        const path = `${root}/${pending}/${name}`;
+        if ("path" in entry && entry.size)
+          await this.#uploadFixtureSpool(id, path, entry.path, entry.size);
+        else {
+          const bytes = "bytes" in entry ? entry.bytes : Buffer.alloc(0);
+          await (
+            await this.#send(
+              `${files}/write?file=${encodeURIComponent(path)}`,
+              204,
+              "POST",
+              name.endsWith(".bin")
+                ? Uint8Array.from(bytes).buffer
+                : bytes.toString("utf8"),
+            )
+          ).body?.cancel();
+        }
+        const digest =
+          "digest" in entry
+            ? entry.digest
+            : createHash("sha256").update(entry.bytes).digest("hex");
         if (
-          !(
-            await this.fixtureDownload(id, ["fixture-docs", pending], name)
-          ).equals(bytes)
+          (
+            await this.fixtureDigest(
+              id,
+              ["fixture-docs", pending],
+              name,
+              fixtureBatchLimit,
+            )
+          ).digest !== digest
         )
           throw new WingsUnavailable("payload");
       }
@@ -735,6 +750,14 @@ export class WingsClient {
   ) {
     if (!/^relay-transfer-[a-f0-9]{32}\.bin$/.test(name))
       throw new WingsUnavailable("payload");
+    return this.#uploadFixtureSpool(id, `/fixture-docs/${name}`, path, size);
+  }
+  async #uploadFixtureSpool(
+    id: string,
+    target: string,
+    path: string,
+    size: number,
+  ) {
     const file = createReadStream(path);
     try {
       const init: RequestInit & { duplex: "half" } = {
@@ -750,7 +773,7 @@ export class WingsClient {
         body: Readable.toWeb(file) as ReadableStream,
       };
       const response = await this.request(
-        `${this.#node.origin}${this.#server(id)}/files/write?file=${encodeURIComponent(`/fixture-docs/${name}`)}`,
+        `${this.#node.origin}${this.#server(id)}/files/write?file=${encodeURIComponent(target)}`,
         init,
       );
       await response.body?.cancel();

@@ -1,6 +1,10 @@
 import { createReadStream } from "node:fs";
 import type { Readable } from "node:stream";
-import { spoolFixtureZip, fixtureZipName } from "./wings/fixture-zip";
+import {
+  spoolFixtureZip,
+  fixtureZipName,
+  fixtureZipStreamArchiveLimit,
+} from "./wings/fixture-zip";
 import { compressFixtureText } from "./wings/fixture-gzip";
 import {
   registerAppDatabase,
@@ -2121,6 +2125,44 @@ export async function createApp({
       routes.addContentTypeParser(
         "application/octet-stream",
         (_req, payload, done) => done(null, payload),
+      );
+      routes.post<{ Params: { id: string }; Body: Readable }>(
+        "/api/v1/servers/:id/files/unzip-stream-fixture",
+        { config: { rateLimit: { max: 8, timeWindow: "1 minute" } } },
+        async (req, reply) => {
+          const principal = await actor(
+            req.cookies[sessionCookie],
+            req.headers.authorization,
+          );
+          if (!principal || principal.channel !== "session")
+            return reply.code(401).send({ error: "unauthenticated" });
+          if (!UUID_V4.test(req.params.id))
+            return reply.code(404).send({ error: "server_not_found" });
+          const length = Number(req.headers["content-length"]);
+          if (length > fixtureZipStreamArchiveLimit)
+            return reply.code(413).send({ error: "file_too_large" });
+          if (
+            req.headers["content-type"] !== "application/octet-stream" ||
+            !Number.isSafeInteger(length) ||
+            length < 1
+          )
+            return reply.code(400).send({ error: "invalid_fixture_zip" });
+          try {
+            const result = await provisioner.extractZipStream(
+              req.params.id,
+              principal,
+              req.body,
+              length,
+            );
+            return reply
+              .code(result.status === "succeeded" ? 201 : 202)
+              .send(result);
+          } catch (error) {
+            if (error instanceof ProvisionError)
+              return reply.code(error.status).send({ error: error.code });
+            throw error;
+          }
+        },
       );
       const url = "/api/v1/servers/:id/files/binary-stream-fixture";
       for (const method of ["GET", "POST"] as const)

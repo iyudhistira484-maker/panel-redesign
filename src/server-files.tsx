@@ -97,7 +97,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
     const zip = archive.name.endsWith(".zip");
     if (
       (!zip && !archive.name.endsWith(".gz")) ||
-      archive.size > (zip ? 70000 : 16512) ||
+      archive.size > (zip ? 4227072 : 16512) ||
       archive.size === 0
     ) {
       setArchiveStatus({ kind: "invalid" });
@@ -105,23 +105,27 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
     }
     setBusy(true);
     try {
-      const bytes = new Uint8Array(await archive.arrayBuffer());
+      const bytes = zip ? null : new Uint8Array(await archive.arrayBuffer());
       const reply = await fetch(
-        `/api/v1/servers/${encodeURIComponent(id)}/files/${zip ? "unzip" : "gunzip"}-fixture`,
+        `/api/v1/servers/${encodeURIComponent(id)}/files/${zip ? "unzip-stream" : "gunzip"}-fixture`,
         {
           method: "POST",
           credentials: "same-origin",
           headers: {
-            "content-type": "application/json",
+            "content-type": zip
+              ? "application/octet-stream"
+              : "application/json",
             "x-relay-request": "1",
           },
-          body: JSON.stringify({
-            content: btoa(String.fromCharCode(...bytes)),
-          }),
-          signal: AbortSignal.timeout(30000),
+          body: bytes
+            ? JSON.stringify({
+                content: btoa(String.fromCharCode(...bytes)),
+              })
+            : archive,
+          signal: AbortSignal.timeout(90000),
         },
       );
-      if (reply.status === 400) {
+      if (reply.status === 400 || reply.status === 413) {
         setArchiveStatus({ kind: "invalid" });
         return;
       }

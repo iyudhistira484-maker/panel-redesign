@@ -272,7 +272,23 @@ async function main() {
     )
       return fetch(input, init);
     const file = JSON.parse(init.body).files?.[0];
-    const target = file?.from === "batch-data.bin" ? "move" : file?.to;
+    let target = file?.from === "batch-data.bin" ? "move" : file?.to;
+    if (
+      browserDropTargets.has("large-zip") &&
+      /^zip-pending-[a-f0-9]{32}$/.test(file?.from ?? "")
+    ) {
+      const contents = await client.fixtureDirectory(uuid, [
+        "fixture-docs",
+        file.from,
+      ]);
+      if (
+        contents.some(
+          (item) =>
+            item.name === "browser-stream.bin" && item.size === 1024 * 1024,
+        )
+      )
+        target = "large-zip";
+    }
     if (!browserDropTargets.delete(target)) return fetch(input, init);
     // A real loopback HTTP hop forwards the write to Wings, then resets the
     // connection to Relay before returning any acknowledgement.
@@ -6369,6 +6385,7 @@ async function main() {
             );
             await restart(false);
             browserDropTargets.add("move");
+            browserDropTargets.add("large-zip");
             browserDropTargets.add("batch-recovered-copy.bin");
             const run = await docker(
               "./node_modules/.bin/playwright",
@@ -6387,7 +6404,7 @@ async function main() {
                 timeout: 110_000,
               },
             );
-            assert.equal(browserDropCount, 2);
+            assert.equal(browserDropCount, 3);
             assert.equal(browserDropTargets.size, 0);
             const readAfter = (app: typeof relay, id: string) =>
               app.inject({

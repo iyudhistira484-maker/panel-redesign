@@ -7,7 +7,13 @@ import {
 } from "./fixture-batch";
 import { readPullSource, validatePullSource } from "./fixture-pull";
 import { extractFixtureTar } from "./fixture-tar";
-import { extractFixtureZip, fixtureZipLimits } from "./fixture-zip";
+import {
+  extractFixtureZip,
+  fixtureZipLimits,
+  fixtureZipStreamArchiveLimit,
+  spoolExtractFixtureZip,
+  type SpoolZipEntry,
+} from "./fixture-zip";
 import { extractFixtureText } from "./fixture-gzip";
 import { lockFreeAllocation } from "../catalog/transfer";
 import {
@@ -877,7 +883,10 @@ export function createProvisioner(
   async function publishArchive(
     id: string,
     actor: Actor,
-    entries: Awaited<ReturnType<typeof extractFixtureZip>>,
+    entries: (
+      | Awaited<ReturnType<typeof extractFixtureZip>>[number]
+      | SpoolZipEntry
+    )[],
     event: string,
   ) {
     const suffix = randomBytes(16).toString("hex");
@@ -885,9 +894,12 @@ export function createProvisioner(
       "INSERT INTO audit_log (actor_id,event,subject_id) VALUES (?,?,?)",
       [actor.id, event, id],
     );
-    const manifest = entries.map(({ name, bytes }) => ({
-      name,
-      digest: createHash("sha256").update(bytes).digest("hex"),
+    const manifest = entries.map((entry) => ({
+      name: entry.name,
+      digest:
+        "digest" in entry
+          ? entry.digest
+          : createHash("sha256").update(entry.bytes).digest("hex"),
     }));
     await pool.execute(
       "INSERT IGNORE INTO fixture_zip_operations (server_id,operation_id,status,manifest) VALUES (?,?,'retryable',?)",
@@ -1109,13 +1121,16 @@ export function createProvisioner(
       if (
         !path.startsWith("/") ||
         segments.length > 4 ||
-        !segments.every(fixturePathSegment)
+        !segments.every(fixturePathSegment) ||
+        segments.some((segment) => /^zip-pending-[a-f0-9]{32}$/.test(segment))
       )
         throw new ProvisionError(400, "invalid_directory");
       try {
         if (preview === undefined) {
           const items = (await client.fixtureDirectory(id, segments)).filter(
-            (item) => !item.name.startsWith(transferScratchPrefix),
+            (item) =>
+              !item.name.startsWith(transferScratchPrefix) &&
+              !/^zip-pending-[a-f0-9]{32}$/.test(item.name),
           );
           if (segments[0] !== "fixture-docs" || segments.length > 2)
             return items;
@@ -1238,6 +1253,47 @@ export function createProvisioner(
         } catch (error) {
           if (error instanceof WingsUnavailable) return result("needs_review");
           throw error;
+        }
+      });
+    },
+    async extractZipStream(
+      id: string,
+      actor: Actor,
+      body: Readable,
+      length: number,
+    ) {
+      return exclusive(id, async () => {
+        await authorizeBatch(id, actor);
+        if (!atomicBinary)
+          throw new ProvisionError(422, "atomic_rename_required");
+        if ((await client.state(id)) !== "offline")
+          throw new ProvisionError(409, "server_not_offline");
+        let archive: Awaited<ReturnType<typeof spoolFixture>> | undefined;
+        let entries: SpoolZipEntry[] = [];
+        try {
+          try {
+            archive = await spoolFixture(body, fixtureZipStreamArchiveLimit);
+            if (archive.size !== length) throw new Error("Incomplete archive");
+            entries = await spoolExtractFixtureZip(archive.path);
+          } catch (error) {
+            if (error instanceof FixtureStreamLimit)
+              throw new ProvisionError(413, "file_too_large");
+            throw new ProvisionError(400, "invalid_fixture_zip");
+          }
+          await authorizeBatch(id, actor);
+          if ((await client.state(id)) !== "offline")
+            throw new ProvisionError(409, "server_not_offline");
+          return await publishArchive(
+            id,
+            actor,
+            entries,
+            "wings.fixture_zip_extract_requested",
+          );
+        } finally {
+          await Promise.allSettled([
+            ...entries.map((entry) => entry.dispose()),
+            ...(archive ? [archive.dispose()] : []),
+          ]);
         }
       });
     },

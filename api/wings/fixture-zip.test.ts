@@ -1,3 +1,9 @@
+import { Readable } from "node:stream";
+import { spoolFixture } from "./fixture-stream";
+import {
+  spoolExtractFixtureZip,
+  fixtureZipStreamArchiveLimit,
+} from "./fixture-zip";
 import assert from "node:assert/strict";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
@@ -55,4 +61,43 @@ test("mixed ZIP preserves arbitrary binary bytes but rejects them under a text f
     entries,
   );
   await assert.rejects(compressFixtureZip([{ name: "data.txt", bytes }]));
+});
+
+test("streamed ZIP extraction rejects oversized data, links, duplicates and bad CRC", async () => {
+  const scenarios: {
+    name: string;
+    size: number;
+    mode?: number;
+    corrupt?: boolean;
+  }[][] = [
+    [{ name: "over.bin", size: 1048577 }],
+    [{ name: "link.bin", size: 1, mode: 0o120777 }],
+    [
+      { name: "same.bin", size: 1 },
+      { name: "SAME.bin", size: 1 },
+    ],
+    [{ name: "nested/file.bin", size: 1 }],
+    [{ name: "crc.bin", size: 1, corrupt: true }],
+  ];
+  for (const scenario of scenarios) {
+    const writer = new ZipFile();
+    const output = buffer(writer.outputStream);
+    for (const entry of scenario)
+      writer.addBuffer(Buffer.alloc(entry.size), entry.name, {
+        mode: entry.mode ?? 0o100644,
+      });
+    writer.end();
+    const zip = await output;
+    if (scenario[0].corrupt)
+      zip[zip.indexOf(Buffer.from([0x50, 0x4b, 1, 2])) + 16] ^= 1;
+    const archive = await spoolFixture(
+      Readable.from([zip]),
+      fixtureZipStreamArchiveLimit,
+    );
+    try {
+      await assert.rejects(spoolExtractFixtureZip(archive.path));
+    } finally {
+      await archive.dispose();
+    }
+  }
 });

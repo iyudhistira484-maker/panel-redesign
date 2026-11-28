@@ -1,8 +1,8 @@
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { spoolFixture } from "./fixture-stream";
 import { buffer as collect } from "node:stream/consumers";
 import { crc32 } from "node:zlib";
-import { type ZipFile, fromBuffer } from "yauzl";
+import { type ZipFile, fromBuffer, open } from "yauzl";
 import { ZipFile as ZipWriter } from "yazl";
 import { fixtureTextLimit } from "./fixture-gzip";
 
@@ -131,6 +131,103 @@ export async function extractFixtureZip(
       });
       zip.readEntry();
     });
+  } finally {
+    zip.close();
+  }
+}
+
+export type SpoolZipEntry = { name: string } & Awaited<
+  ReturnType<typeof spoolFixture>
+>;
+export async function spoolExtractFixtureZip(path: string) {
+  const zip = await new Promise<ZipFile>((resolve, reject) =>
+    open(
+      path,
+      {
+        lazyEntries: true,
+        autoClose: false,
+        strictFileNames: true,
+        validateEntrySizes: true,
+      },
+      (error, file) => (error ? reject(error) : resolve(file)),
+    ),
+  );
+  const entries: SpoolZipEntry[] = [];
+  const next = () =>
+    new Promise<import("yauzl").Entry | undefined>((resolve, reject) => {
+      const cleanup = () => {
+        zip.off("entry", onEntry);
+        zip.off("end", onEnd);
+        zip.off("error", onError);
+      };
+      const onEntry = (entry: import("yauzl").Entry) => {
+        cleanup();
+        resolve(entry);
+      };
+      const onEnd = () => {
+        cleanup();
+        resolve(undefined);
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      zip.once("entry", onEntry);
+      zip.once("end", onEnd);
+      zip.once("error", onError);
+      zip.readEntry();
+    });
+  try {
+    if (zip.entryCount < 1 || zip.entryCount > 4) throw invalid();
+    for (let entry = await next(); entry; entry = await next()) {
+      const name = entry.fileName;
+      const mode = (entry.externalFileAttributes >>> 16) & 0o170000;
+      const limit = name.endsWith(".bin") ? 1024 * 1024 : fixtureTextLimit;
+      if (
+        !fixtureZipName(name) ||
+        entries.some(
+          (item) => item.name.toLowerCase() === name.toLowerCase(),
+        ) ||
+        (mode !== 0 && mode !== 0o100000) ||
+        (entry.externalFileAttributes & 0x10) !== 0 ||
+        entry.isEncrypted() ||
+        entry.uncompressedSize > limit
+      )
+        throw invalid();
+      const source = await new Promise<Readable>((resolve, reject) =>
+        zip.openReadStream(entry, (error, stream) =>
+          error ? reject(error) : resolve(stream as Readable),
+        ),
+      );
+      const decoder = name.endsWith(".txt")
+        ? new TextDecoder("utf-8", { fatal: true })
+        : null;
+      let crc = 0;
+      const decoded = await spoolFixture(
+        Readable.from(
+          (async function* () {
+            try {
+              for await (const chunk of source) {
+                decoder?.decode(chunk, { stream: true });
+                crc = crc32(chunk, crc);
+                yield chunk;
+              }
+              decoder?.decode();
+            } finally {
+              source.destroy();
+            }
+          })(),
+        ),
+        limit,
+      );
+      entries.push({ ...decoded, name });
+      if (decoded.size !== entry.uncompressedSize || crc !== entry.crc32)
+        throw invalid();
+    }
+    return entries;
+  } catch (error) {
+    await Promise.allSettled(entries.map((entry) => entry.dispose()));
+    throw error;
   } finally {
     zip.close();
   }

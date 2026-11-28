@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { WingsClient, WingsUnavailable } from "./client";
 
@@ -18,10 +18,13 @@ function fixture(fault: "second-write" | "delete" | "rename-response") {
     override async fixtureUploadTargetExists(_id: string, name: string) {
       return dirs.has(name);
     }
-    override async fixtureDownload(_id: string, path: string[], name: string) {
+    override async fixtureDigest(_id: string, path: string[], name: string) {
       const bytes = dirs.get(path[1])?.get(name);
       assert.ok(bytes);
-      return bytes;
+      return {
+        size: bytes.length,
+        digest: createHash("sha256").update(bytes).digest("hex"),
+      };
     }
   }
   const client = new Client(
