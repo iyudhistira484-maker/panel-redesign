@@ -1428,9 +1428,10 @@ export function createProvisioner(
       actor: Actor,
       directory: string,
       name: string,
+      archive = false,
     ) {
       await authorizeBatch(id, actor);
-      if (!atomicBinary)
+      if (!atomicBinary && !archive)
         throw new ProvisionError(422, "atomic_rename_required");
       const segments = directory.slice(1).split("/");
       if (
@@ -1455,7 +1456,10 @@ export function createProvisioner(
           segments,
           name,
         );
-        const spool = await spoolFixture(stream, fixtureBatchLimit);
+        const spool = await spoolFixture(
+          stream,
+          atomicBinary ? fixtureBatchLimit : 16384,
+        );
         try {
           if (spool.size !== size || spool.digest !== receipt.digest)
             throw new ProvisionError(409, "uploaded_file_changed");

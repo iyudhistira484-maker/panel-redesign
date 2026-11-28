@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+import { spoolFixture } from "./fixture-stream";
 import { buffer as collect } from "node:stream/consumers";
 import { crc32 } from "node:zlib";
 import { type ZipFile, fromBuffer } from "yauzl";
@@ -40,6 +42,31 @@ export async function compressFixtureZip(entries: FixtureZipEntry[]) {
     zip.addBuffer(bytes, name, { mode: 0o100644 });
   zip.end();
   return result;
+}
+export const fixtureZipStreamArchiveLimit = 4 * 1024 * 1024 + 32 * 1024;
+export async function spoolFixtureZip(
+  entries: ({ name: string; path: string } | FixtureZipEntry)[],
+) {
+  const zip = new ZipWriter();
+  const output = zip.outputStream as Readable;
+  zip.on("error", (error) => output.destroy(error));
+  const result = spoolFixture(output, fixtureZipStreamArchiveLimit);
+  try {
+    for (const entry of entries) {
+      if ("path" in entry)
+        zip.addFile(entry.path, entry.name, { mode: 0o100644 });
+      else {
+        new TextDecoder("utf-8", { fatal: true }).decode(entry.bytes);
+        zip.addBuffer(entry.bytes, entry.name, { mode: 0o100644 });
+      }
+    }
+    zip.end();
+    return await result;
+  } catch (error) {
+    output.destroy();
+    await result.catch(() => {});
+    throw error;
+  }
 }
 export async function extractFixtureZip(
   input: Buffer,

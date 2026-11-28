@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import type { Readable } from "node:stream";
-import { compressFixtureZip, fixtureZipName } from "./wings/fixture-zip";
+import { spoolFixtureZip, fixtureZipName } from "./wings/fixture-zip";
 import { compressFixtureText } from "./wings/fixture-gzip";
 import {
   registerAppDatabase,
@@ -1641,38 +1641,61 @@ export async function createApp({
           !names.every(fixtureZipName)
         )
           return reply.code(400).send({ error: "invalid_fixture_zip_names" });
+        const sources: (() => Promise<void>)[] = [];
         try {
           const entries = [];
           for (const name of names) {
-            const bytes = await provisioner.files(
-              req.params.id,
-              principal,
-              "/fixture-docs",
-              name,
-              true,
-            );
-            if (!Buffer.isBuffer(bytes))
-              return reply
-                .code(502)
-                .send({ error: "zip_compression_unverified" });
-            entries.push({ name, bytes });
+            if (name.endsWith(".bin")) {
+              const source = await provisioner.downloadBinaryStream(
+                req.params.id,
+                principal,
+                "/fixture-docs",
+                name,
+                true,
+              );
+              sources.push(source.dispose);
+              entries.push({ name, path: source.path });
+            } else {
+              const bytes = await provisioner.files(
+                req.params.id,
+                principal,
+                "/fixture-docs",
+                name,
+                true,
+              );
+              if (!Buffer.isBuffer(bytes))
+                return reply
+                  .code(422)
+                  .send({ error: "invalid_fixture_zip_source" });
+              entries.push({ name, bytes });
+            }
           }
-          const output = await compressFixtureZip(entries).catch(() => null);
+          const output = await spoolFixtureZip(entries).catch(() => null);
           if (!output)
             return reply
-              .code(400)
+              .code(422)
               .send({ error: "invalid_fixture_zip_source" });
+          const stream = createReadStream(output.path);
+          stream.once("close", () => {
+            void output.dispose().catch(() => {});
+          });
+          reply.raw.once("close", () => stream.destroy());
+          if (reply.raw.destroyed) stream.destroy();
           return reply
             .type("application/zip")
+            .header("content-length", output.size)
+            .header("x-content-type-options", "nosniff")
             .header(
               "content-disposition",
               'attachment; filename="fixture-docs.zip"',
             )
-            .send(output);
+            .send(stream);
         } catch (error) {
           if (error instanceof ProvisionError)
             return reply.code(error.status).send({ error: error.code });
           throw error;
+        } finally {
+          await Promise.allSettled(sources.map((dispose) => dispose()));
         }
       },
     );

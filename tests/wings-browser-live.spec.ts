@@ -1,3 +1,5 @@
+import { buffer as collect } from "node:stream/consumers";
+import { fromBuffer } from "yauzl";
 import { request as httpsRequest } from "node:https";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -898,6 +900,45 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
       .update(await readFile(largePath))
       .digest("hex"),
   ).toBe(largeDigest);
+  await page
+    .getByLabel("File sumber ZIP")
+    .selectOption([largeName, uploadName]);
+  const zipLarge = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Unduh ZIP" }).click();
+  const largeZip = await zipLarge;
+  const zipPath = await largeZip.path();
+  assert.ok(zipPath);
+  const zipBytes = await readFile(zipPath);
+  const zipExtracted = await new Promise<Map<string, Buffer>>(
+    (resolve, reject) => {
+      fromBuffer(zipBytes, { lazyEntries: true }, (error, zip) => {
+        if (error || !zip) {
+          reject(error);
+          return;
+        }
+        const contents = new Map<string, Buffer>();
+        zip.on("error", reject);
+        zip.on("end", () => resolve(contents));
+        zip.on("entry", (entry) =>
+          zip.openReadStream(entry, (failure, stream) => {
+            if (failure || !stream) {
+              zip.close();
+              reject(failure);
+              return;
+            }
+            void collect(stream).then((bytes) => {
+              contents.set(entry.fileName, bytes);
+              zip.readEntry();
+            }, reject);
+          }),
+        );
+        zip.readEntry();
+      });
+    },
+  );
+  expect(zipExtracted.size).toBe(2);
+  expect(zipExtracted.get(uploadName)).toEqual(uploadedBytes);
+  expect(zipExtracted.get(largeName)).toEqual(largeBytes);
   const oversized = "batch-oversized.bin";
   expect(
     (
@@ -999,6 +1040,14 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   } finally {
     await seed.end();
   }
+  const oversizedZip = await page
+    .context()
+    .request.get(`${fileApi}/zip-fixture`, {
+      params: { names: `${uploadName},${oversized}` },
+      maxRetries: 1,
+    });
+  expect(oversizedZip.status()).toBe(422);
+  expect(oversizedZip.headers()["content-disposition"]).toBeUndefined();
   const batchApi = `${fileApi}/batch-fixture`;
   const batch = (
     operation: "copy" | "move",
