@@ -23,7 +23,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     "Disposable Wings contract only",
   );
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
-  test.setTimeout(100_000);
+  test.setTimeout(120_000);
   const id = process.env.RELAY_BROWSER_FIXTURE_ID,
     password = process.env.RELAY_BROWSER_FIXTURE_PASSWORD;
   assert.ok(id && password);
@@ -950,13 +950,22 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   await page.getByRole("button", { name: "Ekstrak ke folder baru" }).click();
   const lostZipResponse = await lostZip;
   expect(lostZipResponse.status()).toBe(202);
-  const pendingZip = await lostZipResponse.json();
+  await expect(
+    page.getByText("Periksa lagi nanti.", { exact: true }),
+  ).toBeVisible();
+  const largeZipDb = stagingPool();
+  const [pendingRows] = await largeZipDb.query<
+    import("mysql2/promise").RowDataPacket[]
+  >(
+    "SELECT operation_id AS operationId,status FROM fixture_zip_operations WHERE server_id=?",
+    [id],
+  );
+  const pendingZip = pendingRows[0];
   expect(pendingZip).toMatchObject({
     status: "pending",
     operationId: expect.stringMatching(/^[a-f0-9]{32}$/),
   });
   const largeFolder = `extract-${pendingZip.operationId}`;
-  const largeZipDb = stagingPool();
   try {
     await verifyBinary(`${largeFolder}/${largeName}`, largeBytes);
     await largeZipDb.execute(

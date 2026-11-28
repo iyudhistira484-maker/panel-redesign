@@ -136,6 +136,13 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
         setArchiveStatus({ kind: "rejected" });
         return;
       }
+      if (zip && reply.status === 202) {
+        const pending = await reply.json();
+        if (pending.status !== "pending")
+          throw new Error("Extraction unverified");
+        setArchiveStatus({ kind: "pending" });
+        return;
+      }
       if (reply.status !== 201) throw new Error("Extraction unverified");
       const result = (await reply.json()) as {
         directory: string;

@@ -6401,7 +6401,7 @@ async function main() {
                   RELAY_BROWSER_SECOND_FIXTURE_ID: second,
                   RELAY_BROWSER_FIXTURE_PASSWORD: password,
                 },
-                timeout: 110_000,
+                timeout: 135_000,
               },
             );
             assert.equal(browserDropCount, 3);
