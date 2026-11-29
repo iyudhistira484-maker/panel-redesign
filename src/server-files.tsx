@@ -28,8 +28,16 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
   >(null);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadStatus, setUploadStatus] = useState<
-    "uploaded" | "conflict" | "invalid" | "unknown" | "pending" | null
+    | "uploaded"
+    | "conflict"
+    | "invalid"
+    | "unknown"
+    | "pending"
+    | "review"
+    | "retryable"
+    | null
   >(null);
+  const [uploadId, setUploadId] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const [copySource, setCopySource] = useState("");
   const destinations =
@@ -313,6 +321,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
     setUploadFile(null);
     if (fileInput.current) fileInput.current.value = "";
     setUploadStatus("uploaded");
+    setUploadId("");
   }
   async function checkUpload() {
     setBusy(true);
@@ -329,7 +338,18 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
       const result = await reply.json();
       if (result.status === "verified")
         completeUpload(result.name, result.size);
-      else setUploadStatus(result.status === "pending" ? "pending" : null);
+      else {
+        setUploadId(result.operationId ?? "");
+        setUploadStatus(
+          (
+            {
+              pending: "pending",
+              needs_review: "review",
+              retryable: "retryable",
+            } as const
+          )[result.status as "pending" | "needs_review" | "retryable"] ?? null,
+        );
+      }
     } catch {
       setUploadStatus("unknown");
     } finally {
@@ -337,7 +357,13 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
     }
   }
   async function upload() {
-    if (!uploadFile || busy || uploadStatus === "pending") return;
+    if (
+      !uploadFile ||
+      busy ||
+      uploadStatus === "pending" ||
+      uploadStatus === "review"
+    )
+      return;
     setUploadStatus(null);
     const large = uploadFile.name.endsWith(".bin") && uploadFile.size > 16384;
     if (
@@ -382,7 +408,8 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
         return;
       }
       if (response.status === 202) {
-        await response.json();
+        const result = await response.json();
+        setUploadId(result.operationId);
         setUploadStatus("pending");
         return;
       }
@@ -587,7 +614,10 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               disabled={busy}
               onChange={(event) => {
                 setUploadFile(event.currentTarget.files?.[0] ?? null);
-                if (uploadStatus !== "pending") setUploadStatus(null);
+                if (uploadStatus !== "pending" && uploadStatus !== "review") {
+                  setUploadStatus(null);
+                  setUploadId("");
+                }
               }}
             />
           </label>
@@ -597,7 +627,12 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               : "Khusus offline · .txt 16 KiB · .bin 8 MiB · tanpa menimpa."}
           </p>
           <Button
-            disabled={!uploadFile || busy || uploadStatus === "pending"}
+            disabled={
+              !uploadFile ||
+              busy ||
+              uploadStatus === "pending" ||
+              uploadStatus === "review"
+            }
             onClick={() => void upload()}
           >
             {en ? "Upload file" : "Unggah file"}
@@ -614,6 +649,12 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
                     ? "File exists or server is online."
                     : "File sudah ada atau server online.",
                   invalid: en ? "Invalid file." : "File tidak valid.",
+                  review: en
+                    ? "Upload needs review."
+                    : "Unggahan perlu diperiksa.",
+                  retryable: en
+                    ? "Safe to retry upload."
+                    : "Unggahan aman dicoba ulang.",
                   pending: en
                     ? "Upload pending."
                     : "Unggahan belum terkonfirmasi.",
@@ -622,6 +663,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
                     : "Periksa sebelum mencoba lagi.",
                 }[uploadStatus]
               }
+              {uploadId && <small> · ID: {uploadId}</small>}
             </output>
           )}
         </div>

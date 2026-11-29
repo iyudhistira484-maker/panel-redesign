@@ -802,17 +802,6 @@ export class WingsClient {
       file.destroy();
     }
   }
-  async deleteBinaryScratch(id: string, name: string) {
-    if (!/^relay-transfer-[a-f0-9]{32}\.bin$/.test(name))
-      throw new WingsUnavailable("payload");
-    const response = await this.#send(
-      `${this.#server(id)}/files/delete`,
-      204,
-      "POST",
-      { root: "/fixture-docs", files: [name] },
-    );
-    await response.body?.cancel();
-  }
   async fixtureDigest(
     id: string,
     segments: string[],

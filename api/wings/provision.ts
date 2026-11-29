@@ -876,10 +876,12 @@ export function createProvisioner(
     size: number;
     digest: string;
     ready: number;
+    cleanup_confirmed: number;
+    phase: "writing" | "publishing";
   };
   async function completeBinaryPublication(
     id: string,
-    entry: Omit<BinaryPublication, "ready">,
+    entry: Omit<BinaryPublication, "ready" | "cleanup_confirmed" | "phase">,
   ) {
     await transaction(pool, async (db) => {
       const [record] = await rows<{ scratch: string }>(
@@ -1482,19 +1484,33 @@ export function createProvisioner(
           )
             throw new ProvisionError(409, "binary_reconciliation_required");
           const spool = await spoolFixture(body, fixtureBinaryTransferLimit);
-          const scratch = `${transferScratchPrefix}${randomBytes(16).toString("hex")}.bin`;
-          let acknowledged = false;
+          const operationId = randomBytes(16).toString("hex");
+          const scratch = `${transferScratchPrefix}${operationId}.bin`;
           let claimed = false;
           try {
             if (spool.size !== length)
               throw new ProvisionError(400, "invalid_upload");
+            const entry = {
+              scratch,
+              name,
+              size: spool.size,
+              digest: spool.digest,
+            };
+            const [claim] = await pool.execute<
+              import("mysql2/promise").ResultSetHeader
+            >(
+              "INSERT IGNORE INTO fixture_binary_publications (server_id,scratch,name,size,digest,phase) VALUES (?,?,?,?,?,'writing')",
+              [id, scratch, name, spool.size, spool.digest],
+            );
+            if (claim.affectedRows !== 1)
+              throw new ProvisionError(409, "binary_reconciliation_required");
+            claimed = true;
             await client.uploadBinaryScratch(
               id,
               scratch,
               spool.path,
               spool.size,
             );
-            acknowledged = true;
             const segments = ["fixture-docs"];
             if (
               (
@@ -1508,21 +1524,14 @@ export function createProvisioner(
             )
               throw new ProvisionError(502, "file_upload_unverified");
             await check();
-            const entry = {
-              scratch,
-              name,
-              size: spool.size,
-              digest: spool.digest,
-            };
-            const [claim] = await pool.execute<
+            const [armed] = await pool.execute<
               import("mysql2/promise").ResultSetHeader
             >(
-              "INSERT IGNORE INTO fixture_binary_publications (server_id,scratch,name,size,digest) VALUES (?,?,?,?,?)",
-              [id, scratch, name, spool.size, spool.digest],
+              "UPDATE fixture_binary_publications SET phase='publishing' WHERE server_id=? AND scratch=? AND phase='writing' AND cleanup_confirmed=FALSE",
+              [id, scratch],
             );
-            if (claim.affectedRows !== 1)
-              throw new ProvisionError(409, "binary_reconciliation_required");
-            claimed = true;
+            if (armed.affectedRows !== 1)
+              throw new ProvisionError(409, "binary_publication_changed");
             await client.renameUploadedFixture(id, scratch, name);
             if (
               (
@@ -1541,13 +1550,16 @@ export function createProvisioner(
             if (
               claimed &&
               (error instanceof WingsUnavailable ||
-                (error instanceof ProvisionError && error.status >= 500))
+                error instanceof ProvisionError)
             )
-              return { name, size: spool.size, status: "pending" as const };
+              return {
+                name,
+                size: spool.size,
+                status: "pending" as const,
+                operationId,
+              };
             throw error;
           } finally {
-            if (acknowledged && !claimed)
-              await client.deleteBinaryScratch(id, scratch).catch(() => {});
             await spool.dispose();
           }
         } catch (error) {
@@ -1568,19 +1580,35 @@ export function createProvisioner(
           throw new ProvisionError(422, "atomic_rename_required");
         const [entry] = await rows<BinaryPublication>(
           pool,
-          "SELECT scratch,name,size,digest,started_at<=CURRENT_TIMESTAMP(6)-INTERVAL 60 SECOND AS ready FROM fixture_binary_publications WHERE server_id=?",
+          "SELECT scratch,name,size,digest,phase,cleanup_confirmed,started_at<=CURRENT_TIMESTAMP(6)-INTERVAL 60 SECOND AS ready FROM fixture_binary_publications WHERE server_id=?",
           [id],
         );
         if (!entry) return { status: "none" };
-        const pending = { status: "pending", name: entry.name };
+        const operationId = entry.scratch.slice(
+          transferScratchPrefix.length,
+          -4,
+        );
+        const pending = { status: "pending", name: entry.name, operationId };
         if (!entry.ready) return pending;
         try {
-          if (
-            (await client.state(id)) !== "offline" ||
-            (await client.fixtureUploadTargetExists(id, entry.scratch)) ||
-            !(await client.fixtureUploadTargetExists(id, entry.name))
-          )
-            return pending;
+          if ((await client.state(id)) !== "offline") return pending;
+          const review = { ...pending, status: "needs_review" };
+          if (await client.fixtureUploadTargetExists(id, entry.scratch))
+            return review;
+          if (!(await client.fixtureUploadTargetExists(id, entry.name))) {
+            if (!entry.cleanup_confirmed) return review;
+            await authorizeBatch(id, actor);
+            const [deleted] = await pool.execute<
+              import("mysql2/promise").ResultSetHeader
+            >(
+              "DELETE FROM fixture_binary_publications WHERE server_id=? AND scratch=? AND cleanup_confirmed=TRUE",
+              [id, entry.scratch],
+            );
+            return deleted.affectedRows === 1
+              ? { ...pending, status: "retryable" }
+              : review;
+          }
+          if (entry.phase !== "publishing") return review;
           const actual = await client.fixtureDigest(
             id,
             ["fixture-docs"],
@@ -1588,7 +1616,7 @@ export function createProvisioner(
             fixtureBinaryTransferLimit,
           );
           if (actual.size !== entry.size || actual.digest !== entry.digest)
-            return pending;
+            return review;
           await authorizeBatch(id, actor);
           await completeBinaryPublication(id, entry);
           return { status: "verified", name: entry.name, size: entry.size };

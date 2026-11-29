@@ -23,7 +23,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     "Disposable Wings contract only",
   );
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
-  test.setTimeout(159_000);
+  test.setTimeout(177_000);
   const id = process.env.RELAY_BROWSER_FIXTURE_ID,
     password = process.env.RELAY_BROWSER_FIXTURE_PASSWORD;
   assert.ok(id && password);
@@ -1093,6 +1093,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   );
   const directEight = "browser-8mib.bin",
     lostEight = "browser-8mib-recovered.bin";
+  const partialEight = "browser-8mib-partial.bin";
   const expectedEight = createHash("sha256").update(eightMiB).digest("hex");
   const transferDb = stagingPool();
   try {
@@ -1151,7 +1152,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     expect(oversizedMember.status()).toBe(422);
     expect((await submitEight(lostEight)).status()).toBe(202);
     await expect(
-      page.getByText("Unggahan belum terkonfirmasi.", { exact: true }),
+      page.getByText(/Unggahan belum terkonfirmasi\./),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Unggah file", exact: true }),
@@ -1188,6 +1189,124 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
       [id],
     );
     expect(active).toEqual([]);
+    const partialResponse = await submitEight(partialEight);
+    expect(partialResponse.status()).toBe(202);
+    await expect(
+      page.getByText(/Unggahan belum terkonfirmasi\./),
+    ).toBeVisible();
+    const [publications] = await transferDb.query<
+      import("mysql2/promise").RowDataPacket[]
+    >(
+      "SELECT scratch,phase,name,size,digest FROM fixture_binary_publications WHERE server_id=?",
+      [id],
+    );
+    expect(publications).toEqual([
+      {
+        scratch: expect.stringMatching(/^relay-transfer-[a-f0-9]{32}\.bin$/),
+        phase: "writing",
+        name: partialEight,
+        size: eightMiB.length,
+        digest: expectedEight,
+      },
+    ]);
+    const scratch = publications[0].scratch as string;
+    const operationId = scratch.slice("relay-transfer-".length, -4);
+    await expect(
+      page.getByText(`· ID: ${operationId}`, { exact: true }),
+    ).toBeVisible();
+    const truncated = await docker(
+      "docker",
+      ["exec", fixtureDaemon, "cat", `${binVolume}/${scratch}`],
+      { encoding: "buffer", timeout: 5000 },
+    );
+    expect(truncated.stdout).toEqual(eightMiB.subarray(0, 64 * 1024));
+    for (const name of [scratch, partialEight]) {
+      const response = await page
+        .context()
+        .request.get(streamUrl, { params: { name }, maxRetries: 1 });
+      expect(response.status()).toBe(name === scratch ? 400 : 404);
+    }
+    await transferDb.execute(
+      "UPDATE fixture_binary_publications SET started_at=CURRENT_TIMESTAMP(6)-INTERVAL 61 SECOND WHERE server_id=? AND scratch=?",
+      [id, scratch],
+    );
+    const checkBinary = async () => {
+      const response = page.waitForResponse(
+        (response) => response.url() === `${fileApi}/check-binary-fixture`,
+      );
+      await page
+        .getByRole("button", { name: "Periksa unggahan", exact: true })
+        .click();
+      return (await response).json();
+    };
+    expect(await checkBinary()).toEqual({
+      status: "needs_review",
+      name: partialEight,
+      operationId,
+    });
+    await expect(page.getByText(/Unggahan perlu diperiksa\./)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Unggah file", exact: true }),
+    ).toBeDisabled();
+    await docker("docker", ["stop", "--time", "3", fixtureDaemon], {
+      timeout: 12000,
+    });
+    try {
+      await docker(
+        "bash",
+        ["scripts/staging-binary-discard-ci.sh", id, operationId, partialEight],
+        { timeout: 8000 },
+      );
+      const [attestation] = await transferDb.execute<
+        import("mysql2/promise").ResultSetHeader
+      >(
+        "UPDATE fixture_binary_publications SET cleanup_confirmed=TRUE WHERE server_id=? AND scratch=? AND name=? AND cleanup_confirmed=FALSE",
+        [id, scratch, partialEight],
+      );
+      expect(attestation.affectedRows).toBe(1);
+    } finally {
+      await docker("docker", ["start", fixtureDaemon], { timeout: 12000 });
+    }
+    await expect
+      .poll(
+        async () => {
+          try {
+            const response = await page
+              .context()
+              .request.get(runtime, { timeout: 3000, maxRetries: 1 });
+            return (
+              response.ok() &&
+              JSON.stringify(await response.json()).includes('"offline"')
+            );
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 14000, intervals: [500, 1000, 1500] },
+      )
+      .toBe(true);
+    expect(await checkBinary()).toEqual({
+      status: "retryable",
+      name: partialEight,
+      operationId,
+    });
+    await expect(page.getByText(/Unggahan aman dicoba ulang\./)).toBeVisible();
+    for (const name of [scratch, partialEight])
+      await docker(
+        "docker",
+        ["exec", fixtureDaemon, "test", "!", "-e", `${binVolume}/${name}`],
+        { timeout: 5000 },
+      );
+    expect((await submitEight(partialEight)).status()).toBe(201);
+    await downloadEight(partialEight);
+    await verifyEight(partialEight);
+    await verifyEight(directEight);
+    await verifyEight(lostEight);
+    const [retryReceipt] = await transferDb.query(
+      "SELECT digest FROM client_uploaded_files WHERE server_id=? AND name=?",
+      [id, partialEight],
+    );
+    expect(retryReceipt).toEqual([{ digest: expectedEight }]);
   } finally {
     await docker(
       "docker",
@@ -1198,12 +1317,13 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
         "-f",
         `${binVolume}/${directEight}`,
         `${binVolume}/${lostEight}`,
+        `${binVolume}/${partialEight}`,
       ],
       { timeout: 5000 },
     );
     await transferDb.execute(
-      "DELETE FROM client_uploaded_files WHERE server_id=? AND name IN (?,?)",
-      [id, directEight, lostEight],
+      "DELETE FROM client_uploaded_files WHERE server_id=? AND name IN (?,?,?)",
+      [id, directEight, lostEight, partialEight],
     );
     await transferDb.end();
   }
