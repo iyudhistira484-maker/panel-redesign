@@ -894,7 +894,24 @@ async function main() {
         { timeout: 5000 },
       );
     };
-    if (actual) await setupSwitchHttp(true);
+    let httpCheckpoint: { bytes: number; restoreMs: number } | undefined;
+    if (actual) {
+      await setupSwitchHttp(true);
+      assert.equal(await client.state(uuid), "offline");
+      const started = performance.now();
+      const restored = await docker(
+        "bash",
+        ["scripts/http-pilot-restore-ci.sh", uuid],
+        { timeout: 15000 },
+      );
+      const [bytes, digest] = restored.stdout.trim().split(" ");
+      assert.match(digest, /^[a-f0-9]{64}$/);
+      httpCheckpoint = {
+        bytes: Number(bytes),
+        restoreMs: Math.round(performance.now() - started),
+      };
+      assert.ok(httpCheckpoint.bytes > 0 && httpCheckpoint.bytes <= 1048576);
+    }
     for (const id of workloadIds) await clientFor(id).power(id, "start");
     await until("source running", async () =>
       (
@@ -6559,7 +6576,7 @@ async function main() {
     assert.deepEqual(await Promise.all(workloadIds.map(inspect)), before);
     assert.deepEqual(await Promise.all(workloadIds.map(checksum)), hash);
     if (actual) {
-      assert.ok(cutover && rollback);
+      assert.ok(cutover && rollback && httpCheckpoint);
       // Disposable staging acceptance budget, not a production SLA.
       for (const [label, phase] of [
         ["cutover", cutover],
@@ -6576,7 +6593,7 @@ async function main() {
         );
       }
       console.log(
-        `::notice::HTTP adoption cutover_ms=${cutover.switchMs} cutover_samples=${cutover.samples} rollback_ms=${rollback.switchMs} rollback_samples=${rollback.samples} observed_failures=0 relay_write_retained=true observed_ports=${cutover.ports} write_via_secondary=true`,
+        `::notice::Restored HTTP pilot checkpoint_bytes=${httpCheckpoint.bytes} checkpoint_restore_ms=${httpCheckpoint.restoreMs} cutover_ms=${cutover.switchMs} cutover_samples=${cutover.samples} rollback_ms=${rollback.switchMs} rollback_samples=${rollback.samples} observed_failures=0 relay_write_retained=true observed_ports=${cutover.ports} write_via_secondary=true`,
       );
       await client.power(uuid, "stop");
       await until(
