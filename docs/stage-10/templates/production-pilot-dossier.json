@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "target": { "workload": null, "node": null, "isolation": null, "revision": null },
+  "window": { "start": null, "end": null },
+  "bounds": { "downtimeMs": null, "dataLossMs": null, "recoveryMs": null },
+  "measured": { "downtimeMs": null, "dataLossMs": null, "recoveryMs": null },
+  "approval": { "workload": null, "node": null, "revision": null, "owner": null, "rollbackOperator": null, "ref": null, "at": null, "windowStart": null, "windowEnd": null },
+  "evidence": {
+    "inventory": { "workload": null, "node": null, "revision": null, "status": null, "reviewer": null, "ref": null, "at": null },
+    "restore": { "workload": null, "node": null, "revision": null, "status": null, "reviewer": null, "ref": null, "at": null },
+    "cutover": { "workload": null, "node": null, "revision": null, "status": null, "reviewer": null, "ref": null, "at": null },
+    "rollback": { "workload": null, "node": null, "revision": null, "status": null, "reviewer": null, "ref": null, "at": null },
+    "monitoring": { "workload": null, "node": null, "revision": null, "status": null, "reviewer": null, "ref": null, "at": null },
+    "access": { "workload": null, "node": null, "revision": null, "status": null, "reviewer": null, "ref": null, "at": null }
+  },
+  "singleWriter": false,
+  "postCutoverWritePreserved": false,
+  "unsupportedRequiredFeatures": null
+}
