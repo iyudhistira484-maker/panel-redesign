@@ -17,7 +17,7 @@ archive=$(mktemp "${root%/data/volumes}/http-pilot.XXXXXXXX.tar")
 trap 'rm -f -- "$archive"' EXIT
 docker exec "$daemon" tar --sort=name -C "$root/$id" -cf - . > "$archive"
 size=$(stat -c %s "$archive")
-[[ $size -gt 0 && $size -le 1048576 ]]
+[[ $size -gt 0 && $size -le 41943040 ]]
 digest=$(sha256sum "$archive" | cut -d ' ' -f 1)
 docker exec -i "$daemon" sh -euc '
   root=$1 id=$2 expected=$3

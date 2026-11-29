@@ -882,22 +882,52 @@ async function main() {
         printf '%s' "$3" > relay-pilot-http/cgi-bin/record
         printf '%s' "$4" > relay-pilot-http/record.txt
         chmod 0755 relay-start.sh relay-pilot-http/cgi-bin/record
-        chown -R "$(stat -c '%u:%g' .)" relay-pilot-http
+        mkdir -m 0755 relay-pilot-payload
+        i=0
+        while [ "$i" -lt 256 ]; do
+          file=$(printf 'part-%03d.bin' "$i")
+          dd if=/dev/urandom of="relay-pilot-payload/$file" bs=131072 count=1 status=none
+          i=$((i+1))
+        done
+        (cd relay-pilot-payload; sha256sum part-*.bin > manifest.sha256)
+        chown -R "$(stat -c '%u:%g' .)" relay-pilot-http relay-pilot-payload
       `
-            : `cd "$1"; mv relay-start.original relay-start.sh; rm -r relay-pilot-http`,
+            : `cd "$1"; mv relay-start.original relay-start.sh; rm -r relay-pilot-http relay-pilot-payload`,
           "http-switch",
           `${root}/${uuid}`,
           adoptionStartup,
           recordCgi,
           checkpointRecord,
         ],
-        { timeout: 5000 },
+        { timeout: 15000 },
       );
     };
-    let httpCheckpoint: { bytes: number; restoreMs: number } | undefined;
+    const checkHttpPayload = async () => {
+      const root = process.env.RELAY_WINGS_CONTRACT_DATA ?? "";
+      const found = await docker(
+        "docker",
+        [
+          "exec",
+          "relay-wings-contract",
+          "sh",
+          "-ec",
+          'cd "$1"; [ "$(wc -l < manifest.sha256)" -eq 256 ]; [ "$(find . -maxdepth 1 -type f -name "part-*.bin" | wc -l)" -eq 256 ]; sha256sum --quiet -c manifest.sha256; sha256sum manifest.sha256',
+          "http-payload",
+          `${root}/${uuid}/relay-pilot-payload`,
+        ],
+        { timeout: 10000 },
+      );
+      const digest = found.stdout.trim().split(/\s+/)[0];
+      assert.match(digest, /^[a-f0-9]{64}$/);
+      return digest;
+    };
+    let httpCheckpoint:
+      | { bytes: number; restoreMs: number; payloadDigest: string }
+      | undefined;
     if (actual) {
       await setupSwitchHttp(true);
       assert.equal(await client.state(uuid), "offline");
+      const payloadDigest = await checkHttpPayload();
       const started = performance.now();
       const restored = await docker(
         "bash",
@@ -912,8 +942,13 @@ async function main() {
       httpCheckpoint = {
         bytes: Number(bytes),
         restoreMs: Math.round(performance.now() - started),
+        payloadDigest,
       };
-      assert.ok(httpCheckpoint.bytes > 0 && httpCheckpoint.bytes <= 1048576);
+      assert.ok(
+        httpCheckpoint.bytes > 32 * 1024 * 1024 &&
+          httpCheckpoint.bytes <= 40 * 1024 * 1024,
+      );
+      assert.equal(await checkHttpPayload(), payloadDigest);
     }
     for (const id of workloadIds) await clientFor(id).power(id, "start");
     await until("source running", async () =>
@@ -6580,6 +6615,7 @@ async function main() {
     assert.deepEqual(await Promise.all(workloadIds.map(checksum)), hash);
     if (actual) {
       assert.ok(cutover && rollback && httpCheckpoint);
+      assert.equal(await checkHttpPayload(), httpCheckpoint.payloadDigest);
       // Disposable staging acceptance budget, not a production SLA.
       for (const [label, phase] of [
         ["cutover", cutover],
@@ -6596,7 +6632,7 @@ async function main() {
         );
       }
       console.log(
-        `::notice::Restored HTTP pilot checkpoint_bytes=${httpCheckpoint.bytes} checkpoint_restore_ms=${httpCheckpoint.restoreMs} cutover_ms=${cutover.switchMs} cutover_samples=${cutover.samples} rollback_ms=${rollback.switchMs} rollback_samples=${rollback.samples} observed_failures=0 relay_write_retained=true observed_ports=${cutover.ports} write_via_secondary=true`,
+        `::notice::Restored HTTP pilot checkpoint_bytes=${httpCheckpoint.bytes} verified_payload_files=256 checkpoint_restore_ms=${httpCheckpoint.restoreMs} cutover_ms=${cutover.switchMs} cutover_samples=${cutover.samples} rollback_ms=${rollback.switchMs} rollback_samples=${rollback.samples} observed_failures=0 relay_write_retained=true observed_ports=${cutover.ports} write_via_secondary=true`,
       );
       await client.power(uuid, "stop");
       await until(
