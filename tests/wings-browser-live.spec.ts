@@ -24,7 +24,8 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     "Disposable Wings contract only",
   );
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
-  test.setTimeout(240_000);
+  const consoleSoak = process.env.RELAY_BROWSER_CONSOLE_SOAK === "1";
+  test.setTimeout(consoleSoak ? 420_000 : 240_000);
   const id = process.env.RELAY_BROWSER_FIXTURE_ID,
     password = process.env.RELAY_BROWSER_FIXTURE_PASSWORD;
   assert.ok(id && password);
@@ -2258,6 +2259,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   await expect(page.getByLabel("Cuplikan konsol Wings")).not.toContainText(
     "fixture-console-secret",
   );
+  const consoleStarted = Date.now();
   const liveUrl = `${origin}/api/v1/servers/${id}/console/live`;
   const liveSection = page.getByRole("region", { name: "Log langsung" });
   const firstLease = page.waitForResponse(
@@ -2367,6 +2369,40 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   await expect(liveSection.locator("pre")).toHaveText(
     "RELAY_CONTRACT_READY\nRELAY_DIAGNOSTIC runtime=ready config=loaded\nRELAY_DIAGNOSTIC runtime=ready config=loaded\nRELAY_CONTRACT_READY",
   );
+  if (consoleSoak) {
+    const consoleText = liveSection.locator("pre");
+    const expected = ((await consoleText.textContent()) ?? "").split("\n");
+    const approved = [
+      "RELAY_CONTRACT_READY",
+      "RELAY_DIAGNOSTIC runtime=ready config=loaded",
+    ];
+    for (let index = 0; index < 6; index++) {
+      const resumed = page.waitForResponse(
+        (response) => response.url() === liveUrl,
+        { timeout: 35000 },
+      );
+      expect((await resumed).status()).toBe(200);
+      await expect(
+        liveSection.getByText("Terhubung", { exact: true }),
+      ).toBeVisible();
+      for (let burst = 0; burst < 4; burst++) {
+        const which = (index + burst) % 2;
+        await fixtureCommands.command(
+          id,
+          which === 0 ? "relay-live-first" : "relay-live-second",
+        );
+        expected.push(approved[which]);
+        if (expected.length > 20) expected.shift();
+      }
+      await expect(consoleText).toHaveText(expected.join("\n"));
+    }
+    const duration = Date.now() - consoleStarted;
+    expect(duration).toBeGreaterThanOrEqual(180_000);
+    expect(expected).toHaveLength(20);
+    console.log(
+      `::notice::Console soak passed: ${duration}ms via HTTPS proxy, 9 authenticated leases, 24 additional in-lease marker deliveries, bounded 20-line buffer`,
+    );
+  }
   await page.getByRole("button", { name: "Hentikan log langsung" }).click();
   await expect(liveSection).toHaveCount(0);
   await readMetrics(200);

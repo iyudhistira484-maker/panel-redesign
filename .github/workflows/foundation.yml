@@ -123,7 +123,7 @@ jobs:
   wings-bootstrap:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -173,6 +173,7 @@ jobs:
         env:
           RELAY_RECOVERY_MYSQL_SERVICE: ${{ job.services.mysql.id }}
           RELAY_BOOTSTRAP_SCENARIO: ${{ matrix.scenario == 'mumble-cutover' && 'legacy-panel' || matrix.scenario }}
+          RELAY_BROWSER_CONSOLE_SOAK: ${{ matrix.scenario == 'legacy-panel' && contains(github.event.head_commit.message, '[console-soak]') && '1' || '' }}
           RELAY_BROWSER_LOGIN_FIRST: ${{ matrix.scenario == 'legacy-panel' && '1' || '' }}
           RELAY_MUMBLE_CUTOVER: ${{ matrix.scenario == 'mumble-cutover' && '1' || '' }}
           RELAY_EXPERIMENTAL_GITEA: ${{ matrix.scenario == 'gitea-qualification' && '1' || '' }}
