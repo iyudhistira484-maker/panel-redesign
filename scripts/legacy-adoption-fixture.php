@@ -10,6 +10,16 @@ if (DB::connection()->getDatabaseName() !== 'panel_adoption_fixture' || getenv('
     throw new RuntimeException('Disposable legacy database required');
 }
 $uuid = getenv('RELAY_ADOPTION_SERVER_UUID');
+if (($argv[1] ?? '') === 'rotate-test-node-token') {
+    $token = trim(stream_get_contents(STDIN));
+    if (!preg_match('/^[A-Za-z0-9_-]{32,128}$/D', $token)) { throw new RuntimeException('Invalid disposable token'); }
+    $changed = DB::table('nodes')->where('uuid', '3ab63670-f83b-4a2c-adeb-5b2852859319')->update([
+        'daemon_token' => $app->make('encrypter')->encrypt($token),
+        'updated_at' => now(),
+    ]);
+    if ($changed !== 1) { throw new RuntimeException('Fixture node missing'); }
+    exit;
+}
 if (($argv[1] ?? '') === 'status') {
     $server = DB::table('servers')->where('uuid', ($argv[2] ?? '') === 'second' ? getenv('RELAY_ADOPTION_SECOND_UUID') : $uuid)->first(['status', 'installed_at']);
     echo json_encode($server, JSON_THROW_ON_ERROR);

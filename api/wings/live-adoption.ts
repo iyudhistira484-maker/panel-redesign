@@ -1384,6 +1384,7 @@ async function main() {
     );
     let verifyPower: (() => Promise<void>) | undefined;
     let verifyCreate: (() => Promise<void>) | undefined;
+    let verifyControllerFence: (() => Promise<void>) | undefined;
     let verifyRecovery: (() => Promise<void>) | undefined;
     let recoveryOnly: AppFixture["attributes"] | undefined;
     if (actual) {
@@ -2181,6 +2182,169 @@ async function main() {
         accept: "application/vnd.pterodactyl.v1+json",
       });
       const identifier = uuid.slice(0, 8);
+      verifyControllerFence = async () => {
+        assert.equal(await client.state(uuid), "offline");
+        const original = await readFile(config, "utf8");
+        const legacyToken = await fixtureScript("client-key");
+        const oldClientKey = legacyToken.stdout.trim();
+        assert.match(oldClientKey, /^ptlc_[A-Za-z0-9]+$/);
+        const file = "/fixture-docs/example.txt";
+        const legacyWrite = async (text: string) =>
+          fetch(
+            `http://127.0.0.1:13202/api/client/servers/${identifier}/files/write?${new URLSearchParams({ file })}`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${oldClientKey}`,
+                "content-type": "text/plain",
+              },
+              body: text,
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+        const rawWrite = async (token: string, text: string) =>
+          fetch(
+            `${node.origin}/api/servers/${uuid}/files/write?${new URLSearchParams({ file })}`,
+            {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${token}`,
+                "content-type": "text/plain",
+              },
+              body: text,
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+        const relayNode = { ...node, token: randomBytes(32).toString("hex") };
+        const rollbackNode = {
+          ...node,
+          token: randomBytes(32).toString("hex"),
+        };
+        const rotated = await relayFor(relayNode);
+        const crypt = cryptoContext(key, pepper, "node-token");
+        const setRelayToken = async (token: string) => {
+          await pool.execute("UPDATE nodes SET token_cipher=? WHERE id=?", [
+            crypt.seal(Buffer.from(token), nodeId),
+            nodeId,
+          ]);
+        };
+        const setLegacyToken = (token: string) =>
+          new Promise<void>((resolve, reject) => {
+            const process = spawn(
+              "docker",
+              [
+                "exec",
+                "-i",
+                "relay-adoption-panel",
+                "php",
+                "/tmp/relay-fixture.php",
+                "rotate-test-node-token",
+              ],
+              { stdio: ["pipe", "ignore", "ignore"], timeout: 8000 },
+            );
+            process.once("error", reject);
+            process.stdin.on("error", reject);
+            process.once("exit", (code) =>
+              code === 0
+                ? resolve()
+                : reject(
+                    new Error("Disposable legacy credential update failed"),
+                  ),
+            );
+            process.stdin.end(token);
+          });
+        const restartWith = async (target: typeof node, remote: number) => {
+          assert.ok(
+            original.includes(`\ntoken: ${node.token}\n`) &&
+              original.includes("remote: http://127.0.0.1:13202"),
+          );
+          await writeFile(
+            config,
+            original
+              .replace(`\ntoken: ${node.token}\n`, `\ntoken: ${target.token}\n`)
+              .replace(
+                "remote: http://127.0.0.1:13202",
+                `remote: http://127.0.0.1:${remote}`,
+              ),
+          );
+          await docker(
+            "docker",
+            ["restart", "--time", "3", "relay-wings-contract"],
+            { timeout: 15000 },
+          );
+          const active = new WingsClient(target);
+          await until(
+            "credential-fenced Wings offline and reachable",
+            async () => (await active.state(uuid)) === "offline",
+          );
+          return active;
+        };
+        const read = async (active: WingsClient) =>
+          (
+            await active.fixtureDownload(uuid, ["fixture-docs"], "example.txt")
+          ).toString();
+        const relayWrite = (text: string, current: string) =>
+          rotated.inject({
+            method: "POST",
+            url: `/api/v1/servers/${uuid}/files/edit-fixture?${new URLSearchParams({ directory: "/fixture-docs", name: "example.txt" })}`,
+            headers: { ...ownerSession, ...headers },
+            payload: {
+              text,
+              version: createHash("sha256").update(current).digest("hex"),
+            },
+          });
+        const savedText = await read(client);
+        try {
+          await rotated.listen({ host: "127.0.0.1", port: 13204 });
+          assert.equal(
+            (await legacyWrite("legacy-before-fence\n")).status,
+            204,
+          );
+          await setRelayToken(relayNode.token);
+          const relayWings = await restartWith(relayNode, 13204);
+          assert.equal(await read(relayWings), "legacy-before-fence\n");
+          assert.equal(
+            (await rawWrite(node.token, "stale-legacy-wings-write\n")).status,
+            403,
+          );
+          assert.ok(
+            (await legacyWrite("stale-legacy-panel-write\n")).status >= 400,
+          );
+          assert.equal(await read(relayWings), "legacy-before-fence\n");
+          const relayText = "relay-accepted-write\n";
+          assert.equal(
+            (await relayWrite(relayText, "legacy-before-fence\n")).statusCode,
+            200,
+          );
+          assert.equal(await read(relayWings), relayText);
+          await setLegacyToken(rollbackNode.token);
+          const legacyWings = await restartWith(rollbackNode, 13202);
+          assert.equal(await read(legacyWings), relayText);
+          assert.equal(
+            (await rawWrite(relayNode.token, "stale-relay-wings-write\n"))
+              .status,
+            403,
+          );
+          assert.ok(
+            (await relayWrite("stale-relay-panel-write\n", relayText))
+              .statusCode >= 400,
+          );
+          assert.equal(await read(legacyWings), relayText);
+          assert.equal((await legacyWrite(savedText)).status, 204);
+          assert.equal(await read(legacyWings), savedText);
+          console.log(
+            "::notice::Offline staging credential fence: legacy and Relay each wrote only when active; Wings rejected both stale tokens with 403; relay write survived rollback before the next authorized mutation",
+          );
+        } finally {
+          await Promise.all([
+            setLegacyToken(node.token),
+            setRelayToken(node.token),
+          ]);
+          await restartWith(node, 13202);
+          await rotated.close();
+        }
+      };
+
       const resourcesPath = `/api/client/servers/${identifier}/resources`;
       const checks = [
         [legacyBase, legacyKey],
@@ -6640,6 +6804,7 @@ async function main() {
         async () => (await client.state(uuid)) === "offline",
       );
       await setupSwitchHttp(false);
+      await verifyControllerFence?.();
       // Avoid a delayed stop completion racing the independent power contract.
       await until("shell fixture resumed", async () => {
         const state = await client.state(uuid);
