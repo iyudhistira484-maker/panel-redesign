@@ -28,7 +28,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
   >(null);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadStatus, setUploadStatus] = useState<
-    "uploaded" | "conflict" | "invalid" | "unknown" | null
+    "uploaded" | "conflict" | "invalid" | "unknown" | "pending" | null
   >(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [copySource, setCopySource] = useState("");
@@ -301,14 +301,49 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
       setBusy(false);
     }
   }
+  function completeUpload(name: string, size: number) {
+    setItems(
+      (current) =>
+        current &&
+        [
+          ...current.filter((item) => item.name !== name),
+          { name, directory: false, size },
+        ].sort((a, b) => a.name.localeCompare(b.name)),
+    );
+    setUploadFile(null);
+    if (fileInput.current) fileInput.current.value = "";
+    setUploadStatus("uploaded");
+  }
+  async function checkUpload() {
+    setBusy(true);
+    try {
+      const reply = await fetch(
+        `/api/v1/servers/${encodeURIComponent(id)}/files/check-binary-fixture`,
+        {
+          method: "POST",
+          headers: { "x-relay-request": "1" },
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+      if (!reply.ok) throw new Error();
+      const result = await reply.json();
+      if (result.status === "verified")
+        completeUpload(result.name, result.size);
+      else setUploadStatus(result.status === "pending" ? "pending" : null);
+    } catch {
+      setUploadStatus("unknown");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function upload() {
-    if (!uploadFile || busy) return;
+    if (!uploadFile || busy || uploadStatus === "pending") return;
     setUploadStatus(null);
     const large = uploadFile.name.endsWith(".bin") && uploadFile.size > 16384;
     if (
       !/^[A-Za-z0-9_][A-Za-z0-9_. -]{0,79}$/.test(uploadFile.name) ||
       !/\.(txt|bin)$/.test(uploadFile.name) ||
-      uploadFile.size > (large ? 1048576 : 16384)
+      uploadFile.size > (large ? 8388608 : 16384)
     ) {
       setUploadStatus("invalid");
       return;
@@ -329,7 +364,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               : "application/json",
             "x-relay-request": "1",
           },
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(60000),
           body: bytes
             ? JSON.stringify({
                 name: uploadFile.name,
@@ -346,20 +381,15 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
         setUploadStatus("invalid");
         return;
       }
+      if (response.status === 202) {
+        await response.json();
+        setUploadStatus("pending");
+        return;
+      }
       if (response.status !== 201) throw new Error();
       const created = (await response.json()) as { name?: string };
       if (created.name !== uploadFile.name) throw new Error();
-      setItems(
-        (current) =>
-          current &&
-          [
-            ...current,
-            { name: uploadFile.name, directory: false, size: uploadFile.size },
-          ].sort((a, b) => a.name.localeCompare(b.name)),
-      );
-      setUploadFile(null);
-      if (fileInput.current) fileInput.current.value = "";
-      setUploadStatus("uploaded");
+      completeUpload(uploadFile.name, uploadFile.size);
     } catch {
       setUploadStatus("unknown");
     } finally {
@@ -557,17 +587,23 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               disabled={busy}
               onChange={(event) => {
                 setUploadFile(event.currentTarget.files?.[0] ?? null);
-                setUploadStatus(null);
+                if (uploadStatus !== "pending") setUploadStatus(null);
               }}
             />
           </label>
           <p>
             {en
-              ? "Offline server only. New UTF-8 .txt files up to 16 KiB; no overwrite."
-              : "Server harus offline. File .txt UTF-8 baru hingga 16 KiB; tidak menimpa file lama."}
+              ? "Offline only · .txt 16 KiB · .bin 8 MiB · no overwrite."
+              : "Khusus offline · .txt 16 KiB · .bin 8 MiB · tanpa menimpa."}
           </p>
-          <Button disabled={!uploadFile || busy} onClick={() => void upload()}>
+          <Button
+            disabled={!uploadFile || busy || uploadStatus === "pending"}
+            onClick={() => void upload()}
+          >
             {en ? "Upload file" : "Unggah file"}
+          </Button>{" "}
+          <Button disabled={busy} onClick={() => void checkUpload()}>
+            {en ? "Check upload" : "Periksa unggahan"}
           </Button>
           {uploadStatus && (
             <output>
@@ -578,6 +614,9 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
                     ? "File exists or server is online."
                     : "File sudah ada atau server online.",
                   invalid: en ? "Invalid file." : "File tidak valid.",
+                  pending: en
+                    ? "Upload pending."
+                    : "Unggahan belum terkonfirmasi.",
                   unknown: en
                     ? "Check before retrying."
                     : "Periksa sebelum mencoba lagi.",
@@ -763,6 +802,8 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
                 .filter(
                   (item) =>
                     !item.directory &&
+                    item.size <=
+                      (item.name.endsWith(".bin") ? 1048576 : 16384) &&
                     /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}\.(txt|bin)$/.test(
                       item.name,
                     ),
@@ -903,7 +944,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               )}
               {!item.directory &&
                 /\.(txt|bin)$/.test(item.name) &&
-                item.size <= (item.name.endsWith(".bin") ? 1048576 : 16384) && (
+                item.size <= (item.name.endsWith(".bin") ? 8388608 : 16384) && (
                   <Button
                     disabled={busy}
                     aria-label={`${en ? "Download" : "Unduh"} ${item.name}`}

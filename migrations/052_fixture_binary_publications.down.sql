@@ -1,0 +1,1 @@
+DROP TABLE fixture_binary_publications;

@@ -23,6 +23,7 @@ export const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const transferScratchPrefix = "relay-transfer-";
 export const fixtureBatchLimit = 1024 * 1024;
+export const fixtureBinaryTransferLimit = 8 * 1024 * 1024;
 export const supportedWings = "1.13.5";
 export type WingsNode = { origin: string; tokenId: string; token: string };
 export type WingsHealth = {
@@ -735,12 +736,17 @@ export class WingsClient {
     }
     return items;
   }
-  async fixtureBinaryStream(id: string, segments: string[], name: string) {
+  async fixtureBinaryStream(
+    id: string,
+    segments: string[],
+    name: string,
+    limit = fixtureBatchLimit,
+  ) {
     const entry = (await this.fixtureDirectory(id, segments)).find(
       (item) => !item.directory && item.name === name,
     );
     if (!entry) throw new WingsUnavailable("not_found");
-    if (entry.size > fixtureBatchLimit) throw new WingsUnavailable("too_large");
+    if (entry.size > limit) throw new WingsUnavailable("too_large");
     const path = `/${[...segments, name].join("/")}`;
     const response = await this.#send(
       `${this.#server(id)}/files/contents?file=${encodeURIComponent(path)}&download=1`,

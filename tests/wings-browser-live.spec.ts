@@ -23,7 +23,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     "Disposable Wings contract only",
   );
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
-  test.setTimeout(135_000);
+  test.setTimeout(159_000);
   const id = process.env.RELAY_BROWSER_FIXTURE_ID,
     password = process.env.RELAY_BROWSER_FIXTURE_PASSWORD;
   assert.ok(id && password);
@@ -1012,11 +1012,10 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     );
     await largeZipDb.end();
   }
+  const eightMiB = randomBytes(8 * 1024 * 1024);
   const oversized = "batch-oversized.bin";
   expect(
-    (
-      await uploadLarge(oversized, Buffer.alloc(largeBytes.length + 1))
-    ).status(),
+    (await uploadLarge(oversized, Buffer.alloc(eightMiB.length + 1))).status(),
   ).toBe(413);
   await docker(
     "docker",
@@ -1068,7 +1067,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   }
   await abortUpload(
     `${streamUrl}?${new URLSearchParams({ name: interruptedName })}`,
-    largeBytes,
+    eightMiB,
   );
   expect(
     (
@@ -1092,6 +1091,122 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     ],
     { timeout: 5000 },
   );
+  const directEight = "browser-8mib.bin",
+    lostEight = "browser-8mib-recovered.bin";
+  const expectedEight = createHash("sha256").update(eightMiB).digest("hex");
+  const transferDb = stagingPool();
+  try {
+    const submitEight = async (name: string) => {
+      await input.setInputFiles({
+        name,
+        mimeType: "application/octet-stream",
+        buffer: eightMiB,
+      });
+      const response = page.waitForResponse(
+        (response) =>
+          response.url().startsWith(streamUrl) &&
+          response.request().method() === "POST",
+      );
+      await page
+        .getByRole("button", { name: "Unggah file", exact: true })
+        .click();
+      return response;
+    };
+    const verifyEight = async (name: string) => {
+      const stored = await docker(
+        "docker",
+        ["exec", fixtureDaemon, "sha256sum", `${binVolume}/${name}`],
+        { timeout: 5000 },
+      );
+      expect(stored.stdout.split(/\s+/)[0]).toBe(expectedEight);
+    };
+    const downloadEight = async (name: string) => {
+      const pending = page.waitForEvent("download");
+      await files
+        .getByRole("button", { name: `Unduh ${name}`, exact: true })
+        .click();
+      const artifact = await pending;
+      expect(artifact.suggestedFilename()).toBe(name);
+      const path = await artifact.path();
+      assert.ok(path);
+      const bytes = await readFile(path);
+      expect(bytes.length).toBe(eightMiB.length);
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(
+        expectedEight,
+      );
+    };
+    expect((await submitEight(directEight)).status()).toBe(201);
+    await verifyEight(directEight);
+    await downloadEight(directEight);
+    expect(
+      (await uploadLarge(directEight, Buffer.alloc(eightMiB.length))).status(),
+    ).toBe(409);
+    await verifyEight(directEight);
+    const oversizedMember = await page
+      .context()
+      .request.get(`${fileApi}/zip-fixture`, {
+        params: { names: directEight },
+        maxRetries: 1,
+      });
+    expect(oversizedMember.status()).toBe(422);
+    expect((await submitEight(lostEight)).status()).toBe(202);
+    await expect(
+      page.getByText("Unggahan belum terkonfirmasi.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Unggah file", exact: true }),
+    ).toBeDisabled();
+    await verifyEight(lostEight);
+    const [before] = await transferDb.query(
+      "SELECT digest FROM client_uploaded_files WHERE server_id=? AND name=?",
+      [id, lostEight],
+    );
+    expect(before).toEqual([]);
+    await transferDb.execute(
+      "UPDATE fixture_binary_publications SET started_at=CURRENT_TIMESTAMP(6)-INTERVAL 61 SECOND WHERE server_id=? AND name=?",
+      [id, lostEight],
+    );
+    const repaired = page.waitForResponse(
+      (response) => response.url() === `${fileApi}/check-binary-fixture`,
+    );
+    await page
+      .getByRole("button", { name: "Periksa unggahan", exact: true })
+      .click();
+    expect(await (await repaired).json()).toEqual({
+      status: "verified",
+      name: lostEight,
+      size: eightMiB.length,
+    });
+    await downloadEight(lostEight);
+    const [after] = await transferDb.query(
+      "SELECT digest FROM client_uploaded_files WHERE server_id=? AND name=?",
+      [id, lostEight],
+    );
+    expect(after).toEqual([{ digest: expectedEight }]);
+    const [active] = await transferDb.query(
+      "SELECT scratch FROM fixture_binary_publications WHERE server_id=?",
+      [id],
+    );
+    expect(active).toEqual([]);
+  } finally {
+    await docker(
+      "docker",
+      [
+        "exec",
+        fixtureDaemon,
+        "rm",
+        "-f",
+        `${binVolume}/${directEight}`,
+        `${binVolume}/${lostEight}`,
+      ],
+      { timeout: 5000 },
+    );
+    await transferDb.execute(
+      "DELETE FROM client_uploaded_files WHERE server_id=? AND name IN (?,?)",
+      [id, directEight, lostEight],
+    );
+    await transferDb.end();
+  }
   // Four independently generated members exercise the archive size ceiling,
   // not just a large expanded size hidden in a highly compressible input.
   const fullZipMembers = [

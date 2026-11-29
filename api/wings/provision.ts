@@ -19,6 +19,7 @@ import { lockFreeAllocation } from "../catalog/transfer";
 import {
   type FixtureSubfolder,
   fixtureBatchLimit,
+  fixtureBinaryTransferLimit,
   transferScratchPrefix,
   fixtureFolderName,
   fixtureFolderPath,
@@ -97,6 +98,17 @@ export class ProvisionError extends Error {
   ) {
     super(code);
   }
+}
+// Standalone transfers reserve their complete disk allowance before spooling.
+// ZIP has a separate, unchanged budget; slots are process-local.
+let binarySpoolSlots = 0;
+function reserveBinarySpool() {
+  if (binarySpoolSlots >= 2)
+    throw new ProvisionError(503, "binary_transfer_busy");
+  binarySpoolSlots++;
+  return () => {
+    binarySpoolSlots--;
+  };
 }
 export function createProvisioner(
   pool: Pool,
@@ -858,6 +870,35 @@ export function createProvisioner(
       [JSON.stringify(items), blocked, id, batchId],
     );
   }
+  type BinaryPublication = {
+    scratch: string;
+    name: string;
+    size: number;
+    digest: string;
+    ready: number;
+  };
+  async function completeBinaryPublication(
+    id: string,
+    entry: Omit<BinaryPublication, "ready">,
+  ) {
+    await transaction(pool, async (db) => {
+      const [record] = await rows<{ scratch: string }>(
+        db,
+        "SELECT scratch FROM fixture_binary_publications WHERE server_id=? FOR UPDATE",
+        [id],
+      );
+      if (record?.scratch !== entry.scratch)
+        throw new ProvisionError(409, "binary_publication_changed");
+      await db.execute(
+        "INSERT INTO client_uploaded_files (server_id,name,digest) VALUES (?,?,?) ON DUPLICATE KEY UPDATE digest=VALUES(digest)",
+        [id, entry.name, entry.digest],
+      );
+      await db.execute(
+        "DELETE FROM fixture_binary_publications WHERE server_id=? AND scratch=?",
+        [id, entry.scratch],
+      );
+    });
+  }
   async function completeArchive(
     id: string,
     suffix: string,
@@ -1427,11 +1468,23 @@ export function createProvisioner(
           if (await client.fixtureUploadTargetExists(id, name))
             throw new ProvisionError(409, "file_exists");
         };
+        const release = reserveBinarySpool();
         try {
           await check();
-          const spool = await spoolFixture(body, fixtureBatchLimit);
+          if (
+            (
+              await rows(
+                pool,
+                "SELECT scratch FROM fixture_binary_publications WHERE server_id=?",
+                [id],
+              )
+            ).length
+          )
+            throw new ProvisionError(409, "binary_reconciliation_required");
+          const spool = await spoolFixture(body, fixtureBinaryTransferLimit);
           const scratch = `${transferScratchPrefix}${randomBytes(16).toString("hex")}.bin`;
           let acknowledged = false;
+          let claimed = false;
           try {
             if (spool.size !== length)
               throw new ProvisionError(400, "invalid_upload");
@@ -1449,12 +1502,27 @@ export function createProvisioner(
                   id,
                   segments,
                   scratch,
-                  fixtureBatchLimit,
+                  fixtureBinaryTransferLimit,
                 )
               ).digest !== spool.digest
             )
               throw new ProvisionError(502, "file_upload_unverified");
             await check();
+            const entry = {
+              scratch,
+              name,
+              size: spool.size,
+              digest: spool.digest,
+            };
+            const [claim] = await pool.execute<
+              import("mysql2/promise").ResultSetHeader
+            >(
+              "INSERT IGNORE INTO fixture_binary_publications (server_id,scratch,name,size,digest) VALUES (?,?,?,?,?)",
+              [id, scratch, name, spool.size, spool.digest],
+            );
+            if (claim.affectedRows !== 1)
+              throw new ProvisionError(409, "binary_reconciliation_required");
+            claimed = true;
             await client.renameUploadedFixture(id, scratch, name);
             if (
               (
@@ -1462,18 +1530,23 @@ export function createProvisioner(
                   id,
                   segments,
                   name,
-                  fixtureBatchLimit,
+                  fixtureBinaryTransferLimit,
                 )
               ).digest !== spool.digest
             )
               throw new ProvisionError(502, "file_upload_unverified");
-            await pool.execute(
-              "INSERT INTO client_uploaded_files (server_id,name,digest) VALUES (?,?,?) ON DUPLICATE KEY UPDATE digest=VALUES(digest)",
-              [id, name, spool.digest],
-            );
-            return { name, size: spool.size };
+            await completeBinaryPublication(id, entry);
+            return { name, size: spool.size, status: "verified" as const };
+          } catch (error) {
+            if (
+              claimed &&
+              (error instanceof WingsUnavailable ||
+                (error instanceof ProvisionError && error.status >= 500))
+            )
+              return { name, size: spool.size, status: "pending" as const };
+            throw error;
           } finally {
-            if (acknowledged)
+            if (acknowledged && !claimed)
               await client.deleteBinaryScratch(id, scratch).catch(() => {});
             await spool.dispose();
           }
@@ -1482,6 +1555,45 @@ export function createProvisioner(
             throw new ProvisionError(413, "file_too_large");
           if (error instanceof WingsUnavailable)
             throw new ProvisionError(502, "file_upload_unverified");
+          throw error;
+        } finally {
+          release();
+        }
+      });
+    },
+    async reconcileBinaryPublication(id: string, actor: Actor) {
+      return exclusive(id, async () => {
+        await authorizeBatch(id, actor);
+        if (!atomicBinary)
+          throw new ProvisionError(422, "atomic_rename_required");
+        const [entry] = await rows<BinaryPublication>(
+          pool,
+          "SELECT scratch,name,size,digest,started_at<=CURRENT_TIMESTAMP(6)-INTERVAL 60 SECOND AS ready FROM fixture_binary_publications WHERE server_id=?",
+          [id],
+        );
+        if (!entry) return { status: "none" };
+        const pending = { status: "pending", name: entry.name };
+        if (!entry.ready) return pending;
+        try {
+          if (
+            (await client.state(id)) !== "offline" ||
+            (await client.fixtureUploadTargetExists(id, entry.scratch)) ||
+            !(await client.fixtureUploadTargetExists(id, entry.name))
+          )
+            return pending;
+          const actual = await client.fixtureDigest(
+            id,
+            ["fixture-docs"],
+            entry.name,
+            fixtureBinaryTransferLimit,
+          );
+          if (actual.size !== entry.size || actual.digest !== entry.digest)
+            return pending;
+          await authorizeBatch(id, actor);
+          await completeBinaryPublication(id, entry);
+          return { status: "verified", name: entry.name, size: entry.size };
+        } catch (error) {
+          if (error instanceof WingsUnavailable) return pending;
           throw error;
         }
       });
@@ -1513,26 +1625,40 @@ export function createProvisioner(
         [id, [...segments.slice(1), name].join("/")],
       );
       if (!receipt) throw new ProvisionError(404, "upload_not_found");
+      const limit = archive
+        ? atomicBinary
+          ? fixtureBatchLimit
+          : 16384
+        : fixtureBinaryTransferLimit;
+      const release = archive ? () => {} : reserveBinarySpool();
       try {
         const { size, stream } = await client.fixtureBinaryStream(
           id,
           segments,
           name,
+          limit,
         );
-        const spool = await spoolFixture(
-          stream,
-          atomicBinary ? fixtureBatchLimit : 16384,
-        );
+        const spool = await spoolFixture(stream, limit);
         try {
           if (spool.size !== size || spool.digest !== receipt.digest)
             throw new ProvisionError(409, "uploaded_file_changed");
           await authorizeBatch(id, actor);
-          return spool;
+          return {
+            ...spool,
+            dispose: async () => {
+              try {
+                await spool.dispose();
+              } finally {
+                release();
+              }
+            },
+          };
         } catch (error) {
           await spool.dispose();
           throw error;
         }
       } catch (error) {
+        release();
         if (
           error instanceof WingsUnavailable ||
           error instanceof FixtureStreamLimit

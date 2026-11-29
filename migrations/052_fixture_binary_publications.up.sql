@@ -1,0 +1,9 @@
+CREATE TABLE fixture_binary_publications (
+  server_id CHAR(36) NOT NULL PRIMARY KEY,
+  scratch VARCHAR(80) NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  digest CHAR(64) NOT NULL,
+  size INT UNSIGNED NOT NULL,
+  started_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
+) ENGINE=InnoDB;

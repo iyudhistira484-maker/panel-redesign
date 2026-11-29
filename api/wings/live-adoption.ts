@@ -6443,6 +6443,7 @@ async function main() {
             );
             await restart(false);
             browserDropTargets.add("move");
+            browserDropTargets.add("browser-8mib-recovered.bin");
             browserDropTargets.add("large-zip");
             browserDropTargets.add("partial-zip");
             browserDropTargets.add("batch-recovered-copy.bin");
@@ -6460,10 +6461,10 @@ async function main() {
                   RELAY_BROWSER_SECOND_FIXTURE_ID: second,
                   RELAY_BROWSER_FIXTURE_PASSWORD: password,
                 },
-                timeout: 150_000,
+                timeout: 175_000,
               },
             );
-            assert.equal(browserDropCount, 3);
+            assert.equal(browserDropCount, 4);
             assert.equal(partialZipSocketCuts, 1);
             assert.equal(fullZipSecondWrites, 2);
             assert.equal(browserDropTargets.size, 0);

@@ -22,7 +22,11 @@ import { registerCatalog, type FixtureTransfer } from "./catalog/routes";
 import { localBackupService } from "./wings/local-backups";
 import { stagingSftpAuth } from "./wings/sftp-auth";
 import { registerRemote, type FixtureBackupCallback } from "./wings/remote";
-import { fixtureBatchLimit, UUID_V4, type WingsNode } from "./wings/client";
+import {
+  fixtureBinaryTransferLimit,
+  UUID_V4,
+  type WingsNode,
+} from "./wings/client";
 import { randomBytes, randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
@@ -2164,6 +2168,30 @@ export async function createApp({
           }
         },
       );
+      routes.post<{ Params: { id: string } }>(
+        "/api/v1/servers/:id/files/check-binary-fixture",
+        { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } },
+        async (req, reply) => {
+          const principal = await actor(
+            req.cookies[sessionCookie],
+            req.headers.authorization,
+          );
+          if (!principal || principal.channel !== "session")
+            return reply.code(401).send({ error: "unauthenticated" });
+          if (!UUID_V4.test(req.params.id))
+            return reply.code(404).send({ error: "server_not_found" });
+          try {
+            return await provisioner.reconcileBinaryPublication(
+              req.params.id,
+              principal,
+            );
+          } catch (error) {
+            if (error instanceof ProvisionError)
+              return reply.code(error.status).send({ error: error.code });
+            throw error;
+          }
+        },
+      );
       const url = "/api/v1/servers/:id/files/binary-stream-fixture";
       for (const method of ["GET", "POST"] as const)
         routes.route<{
@@ -2173,7 +2201,7 @@ export async function createApp({
         }>({
           method,
           url,
-          config: { rateLimit: { max: 8, timeWindow: "1 minute" } },
+          config: { rateLimit: { max: 12, timeWindow: "1 minute" } },
           handler: async (req, reply) => {
             const principal = await actor(
               req.cookies[sessionCookie],
@@ -2189,7 +2217,7 @@ export async function createApp({
             try {
               if (method === "POST") {
                 const length = Number(req.headers["content-length"]);
-                if (length > fixtureBatchLimit)
+                if (length > fixtureBinaryTransferLimit)
                   return reply.code(413).send({ error: "file_too_large" });
                 if (
                   req.headers["content-type"] !== "application/octet-stream" ||
@@ -2197,17 +2225,16 @@ export async function createApp({
                   length < 1
                 )
                   return reply.code(400).send({ error: "invalid_upload" });
+                const result = await provisioner.uploadBinaryStream(
+                  req.params.id,
+                  principal,
+                  name,
+                  req.body,
+                  length,
+                );
                 return reply
-                  .code(201)
-                  .send(
-                    await provisioner.uploadBinaryStream(
-                      req.params.id,
-                      principal,
-                      name,
-                      req.body,
-                      length,
-                    ),
-                  );
+                  .code(result.status === "pending" ? 202 : 201)
+                  .send(result);
               }
               const spool = await provisioner.downloadBinaryStream(
                 req.params.id,
@@ -2216,10 +2243,13 @@ export async function createApp({
                 name,
               );
               const stream = createReadStream(spool.path);
+              const deadline = setTimeout(() => stream.destroy(), 30_000);
               stream.once("close", () => {
+                clearTimeout(deadline);
                 void spool.dispose().catch(() => {});
               });
               reply.raw.once("close", () => stream.destroy());
+              if (reply.raw.destroyed) stream.destroy();
               return reply
                 .header("content-disposition", `attachment; filename="${name}"`)
                 .header("content-length", spool.size)
