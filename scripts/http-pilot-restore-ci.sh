@@ -6,7 +6,7 @@ trap 'printf "HTTP checkpoint helper failed at line %s\n" "$LINENO" >&2' ERR
 root=${RELAY_WINGS_CONTRACT_DATA:?}
 id=${1:?}
 [[ $root =~ ^/tmp/tmp\.[A-Za-z0-9]+/data/volumes$ ]]
-[[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+[[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
 daemon=relay-wings-contract
 if docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null | grep -qx true; then
   echo 'Refusing to restore while the HTTP workload is running' >&2
@@ -19,7 +19,7 @@ docker exec "$daemon" tar --sort=name -C "$root/$id" -cf - . > "$archive"
 size=$(stat -c %s "$archive")
 [[ $size -gt 0 && $size -le 1048576 ]]
 digest=$(sha256sum "$archive" | cut -d ' ' -f 1)
-docker exec -i "$daemon" sh -euxc '
+docker exec -i "$daemon" sh -euc '
   root=$1 id=$2 expected=$3
   src="$root/$id"
   [ -d "$src" ] && [ ! -L "$src" ]
