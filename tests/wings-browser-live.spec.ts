@@ -1,3 +1,4 @@
+import { WingsClient } from "../api/wings/client";
 import { buffer as collect } from "node:stream/consumers";
 import { fromBuffer } from "yauzl";
 import { request as httpsRequest } from "node:https";
@@ -2269,25 +2270,12 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   await expect(
     liveSection.getByText("Terhubung", { exact: true }),
   ).toBeVisible();
-  const emit = async (line: string) => {
-    await docker(
-      "docker",
-      [
-        "exec",
-        "-u",
-        "0",
-        id,
-        "sh",
-        "-c",
-        'printf "%s\\n" "$1" > /proc/1/fd/1',
-        "console-fixture",
-        line,
-      ],
-      { timeout: 5000 },
-    );
-  };
-  await emit("fixture-console-secret not-for-browser");
-  await emit("RELAY_CONTRACT_READY");
+  const fixtureCommands = new WingsClient({
+    origin: "http://127.0.0.1:18080",
+    tokenId: process.env.RELAY_WINGS_TEST_TOKEN_ID ?? "",
+    token: process.env.RELAY_WINGS_TEST_TOKEN ?? "",
+  });
+  await fixtureCommands.command(id, "relay-live-first");
   await expect(liveSection.locator("pre")).toHaveText("RELAY_CONTRACT_READY");
   const reconnected = page.waitForResponse(
     (response) => response.url() === liveUrl,
@@ -2297,7 +2285,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   await expect(
     liveSection.getByText("Terhubung", { exact: true }),
   ).toBeVisible();
-  await emit("RELAY_DIAGNOSTIC runtime=ready config=loaded");
+  await fixtureCommands.command(id, "relay-live-second");
   await expect(liveSection.locator("pre")).toHaveText(
     "RELAY_CONTRACT_READY\nRELAY_DIAGNOSTIC runtime=ready config=loaded",
   );

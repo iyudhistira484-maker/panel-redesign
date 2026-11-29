@@ -81,6 +81,10 @@ printf '%s\n' RELAY_CONTRACT_READY 'RELAY_DIAGNOSTIC runtime=ready config=loaded
 while :; do
     if IFS= read -r command; then
         case "$command" in
+            'relay-live-first')
+                printf '%s\n' 'RELAY_DIAGNOSTIC runtime=ready config=loaded token=fixture-console-secret' RELAY_CONTRACT_READY ;;
+            'relay-live-second')
+                printf '%s\n' 'RELAY_DIAGNOSTIC runtime=ready config=loaded' ;;
             'relay-marker '*)
                 marker=${command#relay-marker }
                 case "$marker" in
