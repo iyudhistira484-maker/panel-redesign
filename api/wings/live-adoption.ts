@@ -903,7 +903,10 @@ async function main() {
         "bash",
         ["scripts/http-pilot-restore-ci.sh", uuid],
         { timeout: 15000 },
-      );
+      ).catch((error: { stderr?: string }) => {
+        if (error.stderr) console.error(error.stderr);
+        throw error;
+      });
       const [bytes, digest] = restored.stdout.trim().split(" ");
       assert.match(digest, /^[a-f0-9]{64}$/);
       httpCheckpoint = {
