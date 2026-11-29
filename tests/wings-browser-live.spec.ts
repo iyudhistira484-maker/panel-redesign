@@ -1023,42 +1023,48 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   ).toBe(409);
   await verifyBinary(largeName, largeBytes);
   const interruptedName = "browser-stream-interrupted.bin";
-  const cookies = await page.context().cookies(origin);
-  await new Promise<void>((resolve, reject) => {
-    const request = httpsRequest(
-      `${streamUrl}?${new URLSearchParams({ name: interruptedName })}`,
-      {
-        method: "POST",
-        rejectUnauthorized: false,
-        headers: {
-          ...editHeaders,
-          "content-type": "application/octet-stream",
-          "content-length": String(largeBytes.length),
-          cookie: cookies
-            .map((cookie) => `${cookie.name}=${cookie.value}`)
-            .join("; "),
+  async function abortUpload(url: string, bytes: Buffer) {
+    const cookies = await page.context().cookies(origin);
+    await new Promise<void>((resolve, reject) => {
+      const request = httpsRequest(
+        url,
+        {
+          method: "POST",
+          rejectUnauthorized: false,
+          headers: {
+            ...editHeaders,
+            "content-type": "application/octet-stream",
+            "content-length": String(bytes.length),
+            cookie: cookies
+              .map((cookie) => `${cookie.name}=${cookie.value}`)
+              .join("; "),
+          },
         },
-      },
-      (response) => {
-        response.resume();
-        reject(
-          new Error(
-            `Interrupted request unexpectedly received ${response.statusCode}`,
-          ),
-        );
-      },
-    );
-    request.setTimeout(3000, () =>
-      request.destroy(new Error("Interrupted upload did not connect")),
-    );
-    request.on("error", (error) => {
-      if ((error as NodeJS.ErrnoException).code === "ECONNRESET") resolve();
-      else reject(error);
+        (response) => {
+          response.resume();
+          reject(
+            new Error(
+              `Interrupted request unexpectedly received ${response.statusCode}`,
+            ),
+          );
+        },
+      );
+      request.setTimeout(3000, () =>
+        request.destroy(new Error("Interrupted upload did not connect")),
+      );
+      request.on("error", (error) => {
+        if ((error as NodeJS.ErrnoException).code === "ECONNRESET") resolve();
+        else reject(error);
+      });
+      request.write(bytes.subarray(0, 64 * 1024), () =>
+        setTimeout(() => request.destroy(), 200),
+      );
     });
-    request.write(largeBytes.subarray(0, 64 * 1024), () =>
-      setTimeout(() => request.destroy(), 200),
-    );
-  });
+  }
+  await abortUpload(
+    `${streamUrl}?${new URLSearchParams({ name: interruptedName })}`,
+    largeBytes,
+  );
   expect(
     (
       await page
@@ -1081,6 +1087,144 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     ],
     { timeout: 5000 },
   );
+  // Four independently generated members exercise the archive size ceiling,
+  // not just a large expanded size hidden in a highly compressible input.
+  const fullZipMembers = [
+    { name: largeName, bytes: largeBytes },
+    ...Array.from({ length: 3 }, (_, index) => ({
+      name: `browser-zip-limit-${index}.bin`,
+      bytes: randomBytes(1024 * 1024),
+    })),
+  ];
+  const fullZipDb = stagingPool();
+  let fullFolder: string | undefined;
+  try {
+    for (const member of fullZipMembers.slice(1)) {
+      await input.setInputFiles({
+        name: member.name,
+        mimeType: "application/octet-stream",
+        buffer: member.bytes,
+      });
+      const uploaded = page.waitForResponse(
+        (response) =>
+          response.url().startsWith(streamUrl) &&
+          response.request().method() === "POST",
+      );
+      await page.getByRole("button", { name: "Unggah file" }).click();
+      expect((await uploaded).status()).toBe(201);
+    }
+    await page
+      .getByLabel("File sumber ZIP")
+      .selectOption(fullZipMembers.map((member) => member.name));
+    const fullZipDownload = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Unduh ZIP" }).click();
+    const fullZipPath = await (await fullZipDownload).path();
+    assert.ok(fullZipPath);
+    const fullArchive = await readFile(fullZipPath);
+    expect(fullArchive.length).toBeGreaterThan(4 * 1024 * 1024);
+    expect(fullArchive.length).toBeLessThanOrEqual(4 * 1024 * 1024 + 32 * 1024);
+    const snapshot = async () =>
+      (
+        await docker("docker", ["exec", fixtureDaemon, "ls", "-1", binVolume], {
+          timeout: 5000,
+        })
+      ).stdout;
+    const operations = async () =>
+      (
+        await fullZipDb.query(
+          "SELECT operation_id,status,manifest FROM fixture_zip_operations WHERE server_id=?",
+          [id],
+        )
+      )[0];
+    const beforeFolders = await snapshot(),
+      beforeOperations = await operations();
+    await abortUpload(largeUnzipUrl, fullArchive);
+    expect(await snapshot()).toEqual(beforeFolders);
+    expect(await operations()).toEqual(beforeOperations);
+    const overLimit = await page
+      .context()
+      .request.post(largeUnzipUrl, {
+        headers: { ...editHeaders, "content-type": "application/octet-stream" },
+        data: Buffer.alloc(4 * 1024 * 1024 + 32 * 1024 + 1),
+      });
+    expect(overLimit.status()).toBe(413);
+    expect(await snapshot()).toEqual(beforeFolders);
+    expect(await operations()).toEqual(beforeOperations);
+    await page
+      .getByLabel("Arsip untuk diekstrak")
+      .setInputFiles({
+        name: "full-limit.zip",
+        mimeType: "application/zip",
+        buffer: fullArchive,
+      });
+    const fullExtraction = page.waitForResponse(
+      (response) => response.url() === largeUnzipUrl,
+    );
+    await page.getByRole("button", { name: "Ekstrak ke folder baru" }).click();
+    const result = await fullExtraction;
+    expect(result.status()).toBe(201);
+    const fullResult = await result.json();
+    expect(fullResult).toMatchObject({
+      status: "succeeded",
+      count: 4,
+      directory: expect.stringMatching(
+        /^\/fixture-docs\/extract-[a-f0-9]{32}$/,
+      ),
+    });
+    const folder = fullResult.directory.slice(
+      "/fixture-docs/".length,
+    ) as string;
+    fullFolder = folder;
+    await expect(
+      files.getByRole("button", { name: folder, exact: true }),
+    ).toBeVisible();
+    for (const member of fullZipMembers) {
+      await verifyBinary(`${folder}/${member.name}`, member.bytes);
+      await verifyBinary(member.name, member.bytes);
+    }
+    const [receipts] = await fullZipDb.query(
+      "SELECT CAST(name AS CHAR) AS name,digest FROM client_uploaded_files WHERE server_id=? AND name LIKE ? ORDER BY name",
+      [id, `${folder}/%`],
+    );
+    expect(receipts).toEqual(
+      fullZipMembers.map((member) => ({
+        name: `${folder}/${member.name}`,
+        digest: createHash("sha256").update(member.bytes).digest("hex"),
+      })),
+    );
+    const afterFolders = await snapshot();
+    expect(
+      afterFolders
+        .trim()
+        .split("\n")
+        .filter((name) => !beforeFolders.trim().split("\n").includes(name)),
+    ).toEqual([folder]);
+  } finally {
+    const extra = fullZipMembers.slice(1).map((member) => member.name);
+    await docker(
+      "docker",
+      [
+        "exec",
+        fixtureDaemon,
+        "rm",
+        "-rf",
+        ...[...extra, ...(fullFolder ? [fullFolder] : [])].map(
+          (name) => `${binVolume}/${name}`,
+        ),
+      ],
+      { timeout: 5000 },
+    );
+    await fullZipDb.execute(
+      "DELETE FROM client_uploaded_files WHERE server_id=? AND (name IN (?,?,?) OR name LIKE ?)",
+      [id, ...extra, fullFolder ? `${fullFolder}/%` : "/"],
+    );
+    if (fullFolder)
+      await fullZipDb.execute(
+        "DELETE FROM fixture_zip_operations WHERE server_id=? AND operation_id=?",
+        [id, fullFolder.slice("extract-".length)],
+      );
+    await fullZipDb.end();
+  }
   const seed = stagingPool();
   try {
     await docker(
