@@ -111,3 +111,22 @@ test("lost rename response preserves already-published complete results", async 
   );
   assert.equal(calls.includes("delete"), false);
 });
+
+test("streamed retry requires operator attestation even when both paths are absent", async () => {
+  const { client, calls, dirs } = fixture("delete");
+  const id = randomUUID();
+  assert.equal(
+    await client.reconcileFixtureZip(id, suffix, [], "required"),
+    "needs_review",
+  );
+  assert.equal(
+    await client.reconcileFixtureZip(id, suffix, [], "confirmed"),
+    "retryable",
+  );
+  dirs.set(pending, new Map());
+  assert.equal(
+    await client.reconcileFixtureZip(id, suffix, [], "confirmed"),
+    "needs_review",
+  );
+  assert.deepEqual(calls, []);
+});

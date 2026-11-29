@@ -321,6 +321,7 @@ export class WingsClient {
     id: string,
     suffix: string,
     manifest: { name: string; digest: string }[],
+    streamCleanup: "legacy" | "required" | "confirmed" = "legacy",
   ): Promise<"succeeded" | "retryable" | "needs_review"> {
     if (!/^[0-9a-f]{32}$/.test(suffix)) throw new WingsUnavailable("payload");
     const pending = `zip-pending-${suffix}`,
@@ -346,6 +347,14 @@ export class WingsClient {
       }
       return "succeeded";
     }
+    // For streamed writes, elapsed time and even an absent path do not prove
+    // that the previous Wings writer is stopped. Require operator attestation.
+    if (streamCleanup !== "legacy")
+      return !hasPending &&
+        streamCleanup === "confirmed" &&
+        !(await this.fixtureUploadTargetExists(id, destination))
+        ? "retryable"
+        : "needs_review";
     if (hasPending) {
       await this.fixtureDirectory(id, ["fixture-docs", pending]);
       const actual = await this.#fixtureEntries(id, `/fixture-docs/${pending}`);

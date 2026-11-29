@@ -908,8 +908,13 @@ export function createProvisioner(
     const [claim] = await pool.execute<
       import("mysql2/promise").ResultSetHeader
     >(
-      "UPDATE fixture_zip_operations SET operation_id=?,status='pending',manifest=? WHERE server_id=? AND status<>'pending'",
-      [suffix, JSON.stringify(manifest), id],
+      "UPDATE fixture_zip_operations SET operation_id=?,status='pending',manifest=?,stream_cleanup=? WHERE server_id=? AND status<>'pending'",
+      [
+        suffix,
+        JSON.stringify(manifest),
+        entries.some((entry) => "path" in entry) ? "required" : "legacy",
+        id,
+      ],
     );
     if (claim.affectedRows !== 1)
       throw new ProvisionError(409, "zip_reconciliation_required");
@@ -1215,9 +1220,10 @@ export function createProvisioner(
           status: "pending" | "succeeded" | "retryable";
           manifest: { name: string; digest: string }[];
           ready: number;
+          stream_cleanup: "legacy" | "required" | "confirmed";
         }>(
           pool,
-          "SELECT operation_id,status,manifest,updated_at <= CURRENT_TIMESTAMP(6) - INTERVAL 60 SECOND AS ready FROM fixture_zip_operations WHERE server_id=?",
+          "SELECT operation_id,status,manifest,stream_cleanup,updated_at <= CURRENT_TIMESTAMP(6) - INTERVAL 60 SECOND AS ready FROM fixture_zip_operations WHERE server_id=?",
           [id],
         );
         if (!record) return { status: "none" };
@@ -1241,13 +1247,14 @@ export function createProvisioner(
             id,
             operationId,
             record.manifest,
+            record.stream_cleanup,
           );
           if (status === "succeeded")
             await completeArchive(id, operationId, record.manifest);
           else if (status === "retryable")
             await pool.execute(
-              "UPDATE fixture_zip_operations SET status=? WHERE server_id=? AND operation_id=? AND status='pending'",
-              [status, id, operationId],
+              "UPDATE fixture_zip_operations SET status=? WHERE server_id=? AND operation_id=? AND status='pending' AND stream_cleanup=?",
+              [status, id, operationId, record.stream_cleanup],
             );
           return result(status);
         } catch (error) {

@@ -53,6 +53,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
           | "pending"
           | "review"
           | "none";
+        operationId?: string;
       }
     | { kind: "done"; directory: string }
     | null
@@ -76,6 +77,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
         result.status === "succeeded"
           ? { kind: "done", directory: result.directory }
           : {
+              operationId: result.operationId,
               kind:
                 result.status === "retryable"
                   ? "retryable"
@@ -842,6 +844,9 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
                             : en
                               ? "Check before retrying."
                               : "Periksa sebelum mencoba lagi."}
+              {archiveStatus.kind === "review" && archiveStatus.operationId && (
+                <small> · ID: {archiveStatus.operationId}</small>
+              )}
             </output>
           )}
         </div>

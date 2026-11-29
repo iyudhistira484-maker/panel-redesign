@@ -23,7 +23,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     "Disposable Wings contract only",
   );
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
-  test.setTimeout(120_000);
+  test.setTimeout(135_000);
   const id = process.env.RELAY_BROWSER_FIXTURE_ID,
     password = process.env.RELAY_BROWSER_FIXTURE_PASSWORD;
   assert.ok(id && password);
@@ -764,6 +764,11 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
       ["exec", fixtureDaemon, "rm", `${staged}/example.txt`],
       { timeout: 5000 },
     );
+    // This reconstructed partial-publication case covers the pre-stream API.
+    await zipDb.execute(
+      "UPDATE fixture_zip_operations SET stream_cleanup='legacy' WHERE server_id=?",
+      [id],
+    );
     await markPending();
     await check.click();
     await expect(page.getByText("Aman dicoba ulang.")).toBeVisible();
@@ -1099,6 +1104,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   const fullZipDb = stagingPool();
   let fullFolder: string | undefined;
   let partialFolder: string | undefined;
+  let retriedFolder: string | undefined;
   try {
     for (const member of fullZipMembers.slice(1)) {
       await input.setInputFiles({
@@ -1196,13 +1202,11 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
         .split("\n")
         .filter((name) => !beforeFolders.trim().split("\n").includes(name)),
     ).toEqual([folder]);
-    await page
-      .getByLabel("Arsip untuk diekstrak")
-      .setInputFiles({
-        name: "partial-publication.zip",
-        mimeType: "application/zip",
-        buffer: fullArchive,
-      });
+    await page.getByLabel("Arsip untuk diekstrak").setInputFiles({
+      name: "partial-publication.zip",
+      mimeType: "application/zip",
+      buffer: fullArchive,
+    });
     const partialResponse = page.waitForResponse(
       (response) => response.url() === largeUnzipUrl,
     );
@@ -1263,17 +1267,13 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
       operationId: interrupted.operationId,
     });
     await expect(
-      page.getByText("Perlu pemeriksaan manual. Jangan coba ulang.", {
-        exact: true,
-      }),
+      page.getByText(/Perlu pemeriksaan manual\. Jangan coba ulang\./),
     ).toBeVisible();
     await expect(extractButton).toBeDisabled();
-    const retry = await page
-      .context()
-      .request.post(largeUnzipUrl, {
-        headers: { ...editHeaders, "content-type": "application/octet-stream" },
-        data: fullArchive,
-      });
+    const retry = await page.context().request.post(largeUnzipUrl, {
+      headers: { ...editHeaders, "content-type": "application/octet-stream" },
+      data: fullArchive,
+    });
     expect(retry.status()).toBe(409);
     expect(await retry.json()).toEqual({
       error: "zip_reconciliation_required",
@@ -1289,6 +1289,85 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
         .split("\n")
         .filter((name) => !afterFolders.trim().split("\n").includes(name)),
     ).toEqual([privateName]);
+    await expect(
+      page.getByText(`· ID: ${interrupted.operationId}`, { exact: true }),
+    ).toBeVisible();
+    await docker("docker", ["stop", "--time", "3", fixtureDaemon], {
+      timeout: 12000,
+    });
+    try {
+      await docker(
+        "bash",
+        ["scripts/staging-zip-discard-ci.sh", id, interrupted.operationId],
+        { timeout: 8000 },
+      );
+      const [attested] = await fullZipDb.execute<
+        import("mysql2/promise").ResultSetHeader
+      >(
+        "UPDATE fixture_zip_operations SET stream_cleanup='confirmed',updated_at=updated_at WHERE server_id=? AND operation_id=? AND status='pending' AND stream_cleanup='required'",
+        [id, interrupted.operationId],
+      );
+      expect(attested.affectedRows).toBe(1);
+    } finally {
+      await docker("docker", ["start", fixtureDaemon], { timeout: 12000 });
+    }
+    await expect
+      .poll(
+        async () => {
+          try {
+            const response = await page
+              .context()
+              .request.get(runtime, { timeout: 3000, maxRetries: 1 });
+            if (!response.ok()) return false;
+            return JSON.stringify(await response.json()).includes('"offline"');
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 14000, intervals: [500, 1000, 1500] },
+      )
+      .toBe(true);
+    expect(await snapshot()).toEqual(afterFolders);
+    const cleared = page.waitForResponse(
+      (response) => response.url() === `${fileApi}/reconcile-zip-fixture`,
+    );
+    await check.click();
+    expect(await (await cleared).json()).toMatchObject({
+      status: "retryable",
+      operationId: interrupted.operationId,
+    });
+    await expect(
+      page.getByText("Aman dicoba ulang.", { exact: true }),
+    ).toBeVisible();
+    expect(await snapshot()).toEqual(afterFolders);
+    const manualRetry = page.waitForResponse(
+      (response) => response.url() === largeUnzipUrl,
+    );
+    await extractButton.click();
+    const retried = await manualRetry;
+    expect(retried.status()).toBe(201);
+    const retryResult = await retried.json();
+    expect(retryResult).toMatchObject({
+      status: "succeeded",
+      count: 4,
+      directory: expect.stringMatching(
+        /^\/fixture-docs\/extract-[a-f0-9]{32}$/,
+      ),
+    });
+    retriedFolder = retryResult.directory.slice("/fixture-docs/".length);
+    expect(retriedFolder).not.toBe(publicName);
+    expect(retriedFolder).not.toBe(folder);
+    expect(
+      (await snapshot())
+        .trim()
+        .split("\n")
+        .filter((name) => !afterFolders.trim().split("\n").includes(name)),
+    ).toEqual([retriedFolder]);
+    for (const member of fullZipMembers) {
+      await verifyBinary(`${retriedFolder}/${member.name}`, member.bytes);
+      await verifyBinary(`${folder}/${member.name}`, member.bytes);
+      await verifyBinary(member.name, member.bytes);
+    }
   } finally {
     const extra = fullZipMembers.slice(1).map((member) => member.name);
     await docker(
@@ -1302,20 +1381,27 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
           ...extra,
           ...(fullFolder ? [fullFolder] : []),
           ...(partialFolder ? [partialFolder] : []),
+          ...(retriedFolder ? [retriedFolder] : []),
         ].map((name) => `${binVolume}/${name}`),
       ],
       { timeout: 5000 },
     );
     await fullZipDb.execute(
-      "DELETE FROM client_uploaded_files WHERE server_id=? AND (name IN (?,?,?) OR name LIKE ?)",
-      [id, ...extra, fullFolder ? `${fullFolder}/%` : "/"],
+      "DELETE FROM client_uploaded_files WHERE server_id=? AND (name IN (?,?,?) OR name LIKE ? OR name LIKE ?)",
+      [
+        id,
+        ...extra,
+        fullFolder ? `${fullFolder}/%` : "/",
+        retriedFolder ? `${retriedFolder}/%` : "/",
+      ],
     );
     if (fullFolder || partialFolder)
       await fullZipDb.execute(
         "DELETE FROM fixture_zip_operations WHERE server_id=? AND operation_id=?",
         [
           id,
-          partialFolder?.slice("zip-pending-".length) ??
+          retriedFolder?.slice("extract-".length) ??
+            partialFolder?.slice("zip-pending-".length) ??
             fullFolder?.slice("extract-".length) ??
             "",
         ],
