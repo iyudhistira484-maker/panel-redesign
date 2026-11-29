@@ -51,6 +51,7 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
           | "rejected"
           | "retryable"
           | "pending"
+          | "review"
           | "none";
       }
     | { kind: "done"; directory: string }
@@ -78,11 +79,13 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               kind:
                 result.status === "retryable"
                   ? "retryable"
-                  : result.status === "pending"
-                    ? "pending"
-                    : result.status === "none"
-                      ? "none"
-                      : "unknown",
+                  : result.status === "needs_review"
+                    ? "review"
+                    : result.status === "pending"
+                      ? "pending"
+                      : result.status === "none"
+                        ? "none"
+                        : "unknown",
             },
       );
     } catch {
@@ -92,7 +95,13 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
     }
   }
   async function extractArchive() {
-    if (!archive || busy) return;
+    if (
+      !archive ||
+      busy ||
+      archiveStatus?.kind === "pending" ||
+      archiveStatus?.kind === "review"
+    )
+      return;
     setArchiveStatus(null);
     const zip = archive.name.endsWith(".zip");
     if (
@@ -778,12 +787,21 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
               disabled={busy}
               onChange={(event) => {
                 setArchive(event.currentTarget.files?.[0] ?? null);
-                setArchiveStatus(null);
+                if (
+                  archiveStatus?.kind !== "pending" &&
+                  archiveStatus?.kind !== "review"
+                )
+                  setArchiveStatus(null);
               }}
             />
           </label>{" "}
           <Button
-            disabled={busy || !archive}
+            disabled={
+              busy ||
+              !archive ||
+              archiveStatus?.kind === "pending" ||
+              archiveStatus?.kind === "review"
+            }
             onClick={() => void extractArchive()}
           >
             {en ? "Extract to new folder" : "Ekstrak ke folder baru"}
@@ -801,25 +819,29 @@ export function ServerFiles({ id, locale }: { id: string; locale: Locale }) {
                   ? en
                     ? "Safe to retry."
                     : "Aman dicoba ulang."
-                  : archiveStatus.kind === "pending"
+                  : archiveStatus.kind === "review"
                     ? en
-                      ? "Check again later."
-                      : "Periksa lagi nanti."
-                    : archiveStatus.kind === "none"
+                      ? "Needs manual review. Do not retry."
+                      : "Perlu pemeriksaan manual. Jangan coba ulang."
+                    : archiveStatus.kind === "pending"
                       ? en
-                        ? "No ZIP operation."
-                        : "Belum ada operasi ZIP."
-                      : archiveStatus.kind === "invalid"
+                        ? "Check again later."
+                        : "Periksa lagi nanti."
+                      : archiveStatus.kind === "none"
                         ? en
-                          ? "Invalid text archive."
-                          : "Arsip teks tidak valid."
-                        : archiveStatus.kind === "rejected"
+                          ? "No ZIP operation."
+                          : "Belum ada operasi ZIP."
+                        : archiveStatus.kind === "invalid"
                           ? en
-                            ? "Extraction requires an offline server."
-                            : "Ekstraksi membutuhkan server offline."
-                          : en
-                            ? "Check before retrying."
-                            : "Periksa sebelum mencoba lagi."}
+                            ? "Invalid text archive."
+                            : "Arsip teks tidak valid."
+                          : archiveStatus.kind === "rejected"
+                            ? en
+                              ? "Extraction requires an offline server."
+                              : "Ekstraksi membutuhkan server offline."
+                            : en
+                              ? "Check before retrying."
+                              : "Periksa sebelum mencoba lagi."}
             </output>
           )}
         </div>

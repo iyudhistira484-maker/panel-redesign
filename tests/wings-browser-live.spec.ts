@@ -1098,6 +1098,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   ];
   const fullZipDb = stagingPool();
   let fullFolder: string | undefined;
+  let partialFolder: string | undefined;
   try {
     for (const member of fullZipMembers.slice(1)) {
       await input.setInputFiles({
@@ -1141,22 +1142,18 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     await abortUpload(largeUnzipUrl, fullArchive);
     expect(await snapshot()).toEqual(beforeFolders);
     expect(await operations()).toEqual(beforeOperations);
-    const overLimit = await page
-      .context()
-      .request.post(largeUnzipUrl, {
-        headers: { ...editHeaders, "content-type": "application/octet-stream" },
-        data: Buffer.alloc(4 * 1024 * 1024 + 32 * 1024 + 1),
-      });
+    const overLimit = await page.context().request.post(largeUnzipUrl, {
+      headers: { ...editHeaders, "content-type": "application/octet-stream" },
+      data: Buffer.alloc(4 * 1024 * 1024 + 32 * 1024 + 1),
+    });
     expect(overLimit.status()).toBe(413);
     expect(await snapshot()).toEqual(beforeFolders);
     expect(await operations()).toEqual(beforeOperations);
-    await page
-      .getByLabel("Arsip untuk diekstrak")
-      .setInputFiles({
-        name: "full-limit.zip",
-        mimeType: "application/zip",
-        buffer: fullArchive,
-      });
+    await page.getByLabel("Arsip untuk diekstrak").setInputFiles({
+      name: "full-limit.zip",
+      mimeType: "application/zip",
+      buffer: fullArchive,
+    });
     const fullExtraction = page.waitForResponse(
       (response) => response.url() === largeUnzipUrl,
     );
@@ -1199,6 +1196,99 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
         .split("\n")
         .filter((name) => !beforeFolders.trim().split("\n").includes(name)),
     ).toEqual([folder]);
+    await page
+      .getByLabel("Arsip untuk diekstrak")
+      .setInputFiles({
+        name: "partial-publication.zip",
+        mimeType: "application/zip",
+        buffer: fullArchive,
+      });
+    const partialResponse = page.waitForResponse(
+      (response) => response.url() === largeUnzipUrl,
+    );
+    const extractButton = page.getByRole("button", {
+      name: "Ekstrak ke folder baru",
+    });
+    await extractButton.click();
+    expect((await partialResponse).status()).toBe(202);
+    await expect(
+      page.getByText("Periksa lagi nanti.", { exact: true }),
+    ).toBeVisible();
+    const [partialRows] = await fullZipDb.query<
+      import("mysql2/promise").RowDataPacket[]
+    >(
+      "SELECT operation_id AS operationId,status FROM fixture_zip_operations WHERE server_id=?",
+      [id],
+    );
+    const interrupted = partialRows[0];
+    expect(interrupted).toMatchObject({
+      status: "pending",
+      operationId: expect.stringMatching(/^[a-f0-9]{32}$/),
+    });
+    const privateName = `zip-pending-${interrupted.operationId}`;
+    const publicName = `extract-${interrupted.operationId}`;
+    partialFolder = privateName;
+    await verifyBinary(`${privateName}/${largeName}`, largeBytes);
+    const incomplete = await docker(
+      "docker",
+      [
+        "exec",
+        fixtureDaemon,
+        "cat",
+        `${binVolume}/${privateName}/${fullZipMembers[1].name}`,
+      ],
+      { encoding: "buffer", timeout: 5000 },
+    );
+    expect(incomplete.stdout).toEqual(
+      fullZipMembers[1].bytes.subarray(0, 64 * 1024),
+    );
+    await expect(files).not.toContainText(privateName);
+    await expect(files).not.toContainText(publicName);
+    expect(
+      (await snapshot())
+        .trim()
+        .split("\n")
+        .filter((name) => !afterFolders.trim().split("\n").includes(name)),
+    ).toEqual([privateName]);
+    await fullZipDb.execute(
+      "UPDATE fixture_zip_operations SET updated_at=CURRENT_TIMESTAMP(6)-INTERVAL 61 SECOND WHERE server_id=? AND operation_id=?",
+      [id, interrupted.operationId],
+    );
+    const partialCheck = page.waitForResponse(
+      (response) => response.url() === `${fileApi}/reconcile-zip-fixture`,
+    );
+    await check.click();
+    expect(await (await partialCheck).json()).toMatchObject({
+      status: "needs_review",
+      operationId: interrupted.operationId,
+    });
+    await expect(
+      page.getByText("Perlu pemeriksaan manual. Jangan coba ulang.", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(extractButton).toBeDisabled();
+    const retry = await page
+      .context()
+      .request.post(largeUnzipUrl, {
+        headers: { ...editHeaders, "content-type": "application/octet-stream" },
+        data: fullArchive,
+      });
+    expect(retry.status()).toBe(409);
+    expect(await retry.json()).toEqual({
+      error: "zip_reconciliation_required",
+    });
+    const [partialReceipts] = await fullZipDb.query(
+      "SELECT name FROM client_uploaded_files WHERE server_id=? AND name LIKE ?",
+      [id, `${publicName}/%`],
+    );
+    expect(partialReceipts).toEqual([]);
+    expect(
+      (await snapshot())
+        .trim()
+        .split("\n")
+        .filter((name) => !afterFolders.trim().split("\n").includes(name)),
+    ).toEqual([privateName]);
   } finally {
     const extra = fullZipMembers.slice(1).map((member) => member.name);
     await docker(
@@ -1208,9 +1298,11 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
         fixtureDaemon,
         "rm",
         "-rf",
-        ...[...extra, ...(fullFolder ? [fullFolder] : [])].map(
-          (name) => `${binVolume}/${name}`,
-        ),
+        ...[
+          ...extra,
+          ...(fullFolder ? [fullFolder] : []),
+          ...(partialFolder ? [partialFolder] : []),
+        ].map((name) => `${binVolume}/${name}`),
       ],
       { timeout: 5000 },
     );
@@ -1218,10 +1310,15 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
       "DELETE FROM client_uploaded_files WHERE server_id=? AND (name IN (?,?,?) OR name LIKE ?)",
       [id, ...extra, fullFolder ? `${fullFolder}/%` : "/"],
     );
-    if (fullFolder)
+    if (fullFolder || partialFolder)
       await fullZipDb.execute(
         "DELETE FROM fixture_zip_operations WHERE server_id=? AND operation_id=?",
-        [id, fullFolder.slice("extract-".length)],
+        [
+          id,
+          partialFolder?.slice("zip-pending-".length) ??
+            fullFolder?.slice("extract-".length) ??
+            "",
+        ],
       );
     await fullZipDb.end();
   }

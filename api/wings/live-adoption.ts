@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { extractFixtureTar } from "./fixture-tar";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -263,7 +263,65 @@ async function main() {
   }
   const browserDropTargets = new Set<string>();
   let browserDropCount = 0;
+  let fullZipSecondWrites = 0;
+  let partialZipSocketCuts = 0;
   const fixtureFileRequest: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const write =
+      /^\/fixture-docs\/(zip-pending-[a-f0-9]{32})\/browser-zip-limit-0\.bin$/.exec(
+        url.searchParams.get("file") ?? "",
+      );
+    if (
+      browserDropTargets.has("partial-zip") &&
+      url.origin === node.origin &&
+      url.pathname === `/api/servers/${uuid}/files/write` &&
+      init?.method === "POST" &&
+      write &&
+      ++fullZipSecondWrites === 2
+    ) {
+      browserDropTargets.delete("partial-zip");
+      assert.ok(init.body instanceof ReadableStream);
+      const reader = init.body.getReader();
+      const first = await reader.read();
+      assert.ok(first.value instanceof Uint8Array);
+      const bytes = first.value.subarray(0, 64 * 1024);
+      const headers = Object.fromEntries(new Headers(init.headers));
+      assert.equal(headers["content-length"], String(1024 * 1024));
+      const upstream = httpRequest(url, { method: "POST", headers });
+      upstream.on("error", () => {});
+      try {
+        await new Promise<void>((resolve, reject) =>
+          upstream.write(bytes, (error) => (error ? reject(error) : resolve())),
+        );
+        let observed = false;
+        for (let attempt = 0; attempt < 30 && !observed; attempt++) {
+          const contents = await client.fixtureDirectory(uuid, [
+            "fixture-docs",
+            write[1],
+          ]);
+          observed =
+            contents.some(
+              (item) =>
+                item.name === "browser-stream.bin" && item.size === 1024 * 1024,
+            ) &&
+            contents.some(
+              (item) =>
+                item.name === "browser-zip-limit-0.bin" &&
+                item.size === bytes.length,
+            );
+          if (!observed) await delay(50);
+        }
+        assert.ok(
+          observed,
+          "Wings must hold a complete first member and incomplete second member before the socket is cut",
+        );
+        partialZipSocketCuts++;
+      } finally {
+        upstream.destroy();
+        await reader.cancel().catch(() => {});
+      }
+      throw new TypeError("Disposable ZIP member upload socket cut");
+    }
     if (
       !browserDropTargets.size ||
       String(input) !== `${node.origin}/api/servers/${uuid}/files/rename` ||
@@ -6386,6 +6444,7 @@ async function main() {
             await restart(false);
             browserDropTargets.add("move");
             browserDropTargets.add("large-zip");
+            browserDropTargets.add("partial-zip");
             browserDropTargets.add("batch-recovered-copy.bin");
             const run = await docker(
               "./node_modules/.bin/playwright",
@@ -6405,6 +6464,8 @@ async function main() {
               },
             );
             assert.equal(browserDropCount, 3);
+            assert.equal(partialZipSocketCuts, 1);
+            assert.equal(fullZipSecondWrites, 2);
             assert.equal(browserDropTargets.size, 0);
             const readAfter = (app: typeof relay, id: string) =>
               app.inject({

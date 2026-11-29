@@ -447,6 +447,9 @@ export class WingsClient {
       ).body?.cancel();
       return `${root}/${destination}`;
     } catch (error) {
+      // A streamed write can still be settling after a transport failure.
+      // Preserve private staging for reconciliation instead of racing the writer.
+      if (entries.some((entry) => "path" in entry)) throw error;
       // Never delete the published destination: a lost rename response may mean
       // it already contains the complete archive. Clean up the pending name only.
       try {
