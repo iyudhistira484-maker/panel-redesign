@@ -2386,6 +2386,21 @@ export function createProvisioner(
         throw error;
       }
     },
+    async followConsole(
+      id: string,
+      actor: Actor,
+      deliver: Parameters<WingsSocket["followConsole"]>[2],
+      closed: () => void,
+    ) {
+      await authorizeBatch(id, actor);
+      try {
+        return socket.followConsole(id, actor.id, deliver, closed);
+      } catch (error) {
+        if (error instanceof SocketError)
+          throw new ProvisionError(429, "wings_console_unavailable");
+        throw error;
+      }
+    },
     async console(id: string, actor: Actor, scope: "admin" | "user" = "admin") {
       const server =
         scope === "admin"

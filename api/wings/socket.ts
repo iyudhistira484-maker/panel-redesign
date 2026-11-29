@@ -108,6 +108,64 @@ export class WingsSocket {
     );
     return socket;
   }
+  followConsole(
+    server: string,
+    user: string,
+    deliver: (kind: "ready" | "line", line?: string) => boolean,
+    closed: () => void,
+  ) {
+    if (this.#active >= 4) throw new SocketError("capacity");
+    const connection = this.connectRead(server, user);
+    this.#active++;
+    let done = false,
+      authenticated = false,
+      frames = 0;
+    const authDeadline = setTimeout(() => stop(), 5000);
+    // A fresh browser request rechecks ownership and session before granting another lease.
+    const deadline = setTimeout(() => stop(), 20000);
+    const stop = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(authDeadline);
+      clearTimeout(deadline);
+      this.#active--;
+      connection.terminate();
+      closed();
+    };
+    connection.on("close", stop);
+    connection.on("error", stop);
+    connection.on("message", (raw, binary) => {
+      if (done) return;
+      if (binary || ++frames > 1024) {
+        stop();
+        return;
+      }
+      try {
+        const frame = JSON.parse(raw.toString());
+        if (
+          !frame ||
+          typeof frame.event !== "string" ||
+          ["jwt error", "token expired", "daemon error", "throttled"].includes(
+            frame.event,
+          )
+        ) {
+          stop();
+          return;
+        }
+        if (frame.event === "auth success" && !authenticated) {
+          authenticated = true;
+          clearTimeout(authDeadline);
+          if (!deliver("ready")) stop();
+        } else if (authenticated && frame.event === "console output") {
+          const line = stripVTControlCharacters(frameText(frame.args)).trim();
+          if (isConsoleMarker(line) && !deliver("line", line)) stop();
+        }
+      } catch {
+        stop();
+      }
+    });
+    return stop;
+  }
   stats(server: string, user: string): Promise<SocketStats> {
     return this.#request(server, user, {
       event: "send stats",

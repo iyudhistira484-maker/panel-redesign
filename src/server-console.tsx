@@ -16,6 +16,26 @@ export function ServerConsole({
   const en = locale === "en";
   const [result, setResult] = useState<Snapshot | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [live, setLive] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [lines, setLines] = useState<string[]>([]);
+  useEffect(() => {
+    if (!live) return;
+    const source = new EventSource(
+      `/api/v1/servers/${encodeURIComponent(id)}/console/live`,
+    );
+    source.addEventListener("ready", () => setConnected(true));
+    source.addEventListener("line", (event) => {
+      const line = JSON.parse(event.data);
+      if (isConsoleMarker(line))
+        setLines((current) => [
+          ...current.slice(1 - consoleSnapshotLimit),
+          line,
+        ]);
+    });
+    source.onerror = () => setConnected(false);
+    return () => source.close();
+  }, [id, live]);
   const load = useCallback(
     async (signal?: AbortSignal) => {
       setResult(null);
@@ -60,11 +80,35 @@ export function ServerConsole({
       <Button disabled={status === "loading"} onClick={() => void load()}>
         {en ? "Read staging console" : "Baca konsol staging"}
       </Button>
-      <p>
-        {en
-          ? "Read-only snapshot of approved staging markers."
-          : "Cuplikan baca-saja, terbatas pada penanda staging yang diizinkan."}
-      </p>
+      <Button
+        onClick={() => {
+          setConnected(false);
+          setLines([]);
+          setLive(!live);
+        }}
+      >
+        {live
+          ? en
+            ? "Stop live logs"
+            : "Hentikan log langsung"
+          : en
+            ? "Follow live logs"
+            : "Ikuti log langsung"}
+      </Button>
+      {live && (
+        <section aria-label={en ? "Live logs" : "Log langsung"}>
+          <output>
+            {connected
+              ? en
+                ? "Connected"
+                : "Terhubung"
+              : en
+                ? "Connecting"
+                : "Menyambung"}
+          </output>
+          <pre>{lines.join("\n")}</pre>
+        </section>
+      )}
       {status === "error" && (
         <p role="alert">
           {en

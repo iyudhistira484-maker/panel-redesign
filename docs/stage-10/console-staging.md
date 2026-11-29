@@ -1,0 +1,7 @@
+# Staging console and metrics
+
+Scope: the native Relay console for the owner of an installed, dedicated Wings fixture. The existing snapshots and metrics remain available. **Follow live logs** starts an owner-session, same-origin Server-Sent Events feed from a read-only Wings WebSocket. Refreshing a feed never grants command execution. Only reviewed constant fixture markers cross the relay; there is no claim that arbitrary logs are safe or that secrets can be redacted generically.
+
+A lease is at most 20 seconds and the browser reconnects with a fresh authorization check. Revocation therefore takes effect on the next lease at latest, not instantaneously. There is no historical replay or continuity guarantee across reconnects; use the separate snapshot for recent reviewed markers. The browser retains at most 20 lines. The relay caps active Wings console/stats requests at four per instance, limits frame size/count, and releases the connection on upstream closure or downstream abort/backpressure. Disconnect loops are rate-limited. Reverse proxies must allow unbuffered `text/event-stream`; the route sends `X-Accel-Buffering: no`.
+
+The browser contract checks live delivery after subscription, filtering of an unapproved line, reconnect/re-authorization after lease expiry, live delivery on the new lease, and denial for a read-only share. Production use, arbitrary workload logs, console command entry and long-haul proxy/network soak are outside this staging qualification.

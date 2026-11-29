@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import type { Readable } from "node:stream";
+import { PassThrough, type Readable } from "node:stream";
 import {
   spoolFixtureZip,
   fixtureZipName,
@@ -2366,6 +2366,52 @@ export async function createApp({
         try {
           return await provisioner.stats(req.params.id, principal, "user");
         } catch (error) {
+          if (error instanceof ProvisionError)
+            return reply.code(error.status).send({ error: error.code });
+          throw error;
+        }
+      },
+    );
+  if (provisioner)
+    app.get<{ Params: { id: string } }>(
+      "/api/v1/servers/:id/console/live",
+      { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+      async (req, reply) => {
+        if (req.headers["sec-fetch-site"] === "cross-site")
+          return reply.code(403).send({ error: "origin_denied" });
+        const principal = await actor(
+          req.cookies[sessionCookie],
+          req.headers.authorization,
+        );
+        if (!principal || principal.channel !== "session")
+          return reply.code(401).send({ error: "unauthenticated" });
+        if (!UUID_V4.test(req.params.id))
+          return reply.code(404).send({ error: "server_not_found" });
+        const stream = new PassThrough({ highWaterMark: 4096 });
+        try {
+          const stop = await provisioner.followConsole(
+            req.params.id,
+            principal,
+            (kind, line) =>
+              stream.write(
+                `event: ${kind}\ndata: ${JSON.stringify(line ?? null)}\n\n`,
+              ),
+            () => stream.end(),
+          );
+          reply.raw.once("close", stop);
+          stream.once("close", stop);
+          if (reply.raw.destroyed) {
+            stop();
+            return reply;
+          }
+          stream.write("retry: 4000\n\n");
+          return reply
+            .type("text/event-stream")
+            .header("x-accel-buffering", "no")
+            .header("cache-control", "no-store, no-transform")
+            .send(stream);
+        } catch (error) {
+          stream.destroy();
           if (error instanceof ProvisionError)
             return reply.code(error.status).send({ error: error.code });
           throw error;
