@@ -24,7 +24,7 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     "Disposable Wings contract only",
   );
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
-  test.setTimeout(208_000);
+  test.setTimeout(240_000);
   const id = process.env.RELAY_BROWSER_FIXTURE_ID,
     password = process.env.RELAY_BROWSER_FIXTURE_PASSWORD;
   assert.ok(id && password);
@@ -2281,6 +2281,11 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
     (response) => response.url() === liveUrl,
     { timeout: 35000 },
   );
+  await expect(
+    liveSection.getByText("Menyambung", { exact: true }),
+  ).toBeVisible({ timeout: 25000 });
+  // A valid marker emitted in the reconnect gap is intentionally not replayed.
+  await fixtureCommands.command(id, "relay-live-first");
   expect((await reconnected).status()).toBe(200);
   await expect(
     liveSection.getByText("Terhubung", { exact: true }),
@@ -2288,6 +2293,79 @@ test("real HTTPS browser observes Wings start and stop and cannot power a read-o
   await fixtureCommands.command(id, "relay-live-second");
   await expect(liveSection.locator("pre")).toHaveText(
     "RELAY_CONTRACT_READY\nRELAY_DIAGNOSTIC runtime=ready config=loaded",
+  );
+  const revokedContext = await page
+    .context()
+    .browser()
+    ?.newContext({ ignoreHTTPSErrors: true });
+  assert.ok(revokedContext);
+  try {
+    expect(
+      (
+        await revokedContext.request.post(`${origin}/api/v1/auth/login`, {
+          headers: editHeaders,
+          data: { email: "adoption@example.test", password },
+        })
+      ).status(),
+    ).toBe(200);
+    const oldCookie = (await revokedContext.cookies(origin))
+      .map((cookie) => `${cookie.name}=${cookie.value}`)
+      .join("; ");
+    assert.ok(oldCookie);
+    const revokedPage = await revokedContext.newPage();
+    await revokedPage.goto(`${origin}/api/v1/account`);
+    await revokedPage.evaluate((url) => {
+      const log = document.createElement("pre");
+      log.id = "stream-state";
+      document.body.append(log);
+      const feed = new EventSource(url);
+      feed.addEventListener("ready", () => {
+        log.textContent = "ready";
+      });
+      feed.addEventListener("line", () => {
+        log.textContent = "line";
+      });
+      feed.onerror = () => {
+        log.textContent = "closed";
+        feed.close();
+      };
+    }, liveUrl);
+    await expect(revokedPage.locator("#stream-state")).toHaveText("ready");
+    await fixtureCommands.command(id, "relay-live-second");
+    await expect(revokedPage.locator("#stream-state")).toHaveText("line");
+    const revokedAt = Date.now();
+    expect(
+      (
+        await revokedContext.request.post(`${origin}/api/v1/auth/logout`, {
+          headers: editHeaders,
+        })
+      ).status(),
+    ).toBe(204);
+    await expect(revokedPage.locator("#stream-state")).toHaveText("closed", {
+      timeout: 7000,
+    });
+    expect(Date.now() - revokedAt).toBeLessThan(7000);
+    expect(
+      (
+        await revokedContext.request.get(liveUrl, {
+          headers: { cookie: oldCookie },
+        })
+      ).status(),
+    ).toBe(401);
+  } finally {
+    await revokedContext.close();
+  }
+  const thirdLease = page.waitForResponse(
+    (response) => response.url() === liveUrl,
+    { timeout: 35000 },
+  );
+  expect((await thirdLease).status()).toBe(200);
+  await expect(
+    liveSection.getByText("Terhubung", { exact: true }),
+  ).toBeVisible();
+  await fixtureCommands.command(id, "relay-live-first");
+  await expect(liveSection.locator("pre")).toHaveText(
+    "RELAY_CONTRACT_READY\nRELAY_DIAGNOSTIC runtime=ready config=loaded\nRELAY_DIAGNOSTIC runtime=ready config=loaded\nRELAY_CONTRACT_READY",
   );
   await page.getByRole("button", { name: "Hentikan log langsung" }).click();
   await expect(liveSection).toHaveCount(0);

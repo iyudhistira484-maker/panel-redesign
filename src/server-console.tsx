@@ -33,7 +33,10 @@ export function ServerConsole({
           line,
         ]);
     });
-    source.onerror = () => setConnected(false);
+    source.onerror = () => {
+      setConnected(false);
+      if (source.readyState === EventSource.CLOSED) setLive(false);
+    };
     return () => source.close();
   }, [id, live]);
   const load = useCallback(

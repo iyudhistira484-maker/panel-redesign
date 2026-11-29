@@ -2386,6 +2386,7 @@ export function createProvisioner(
         throw error;
       }
     },
+    verifyConsoleAccess: authorizeBatch,
     async followConsole(
       id: string,
       actor: Actor,

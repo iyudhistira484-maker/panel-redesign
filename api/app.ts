@@ -2398,8 +2398,39 @@ export async function createApp({
               ),
             () => stream.end(),
           );
-          reply.raw.once("close", stop);
-          stream.once("close", stop);
+          let timer: ReturnType<typeof setTimeout>;
+          const cleanup = () => {
+            clearTimeout(timer);
+            stop();
+          };
+          const recheck = async () => {
+            try {
+              const current = await actor(
+                req.cookies[sessionCookie],
+                req.headers.authorization,
+              );
+              if (
+                current?.channel !== "session" ||
+                current.id !== principal.id
+              ) {
+                stop();
+                return;
+              }
+              await provisioner.verifyConsoleAccess(req.params.id, current);
+              if (!stream.writableEnded && !stream.destroyed) {
+                if (!stream.write(": keepalive\n\n")) {
+                  stop();
+                  return;
+                }
+                timer = setTimeout(() => void recheck(), 2000);
+              }
+            } catch {
+              stop();
+            }
+          };
+          timer = setTimeout(() => void recheck(), 2000);
+          reply.raw.once("close", cleanup);
+          stream.once("close", cleanup);
           if (reply.raw.destroyed) {
             stop();
             return reply;
