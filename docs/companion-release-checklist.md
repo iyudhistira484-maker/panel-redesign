@@ -17,3 +17,9 @@
 4. Setelah baca lulus, uji satu aksi **Mulai server** hanya pada server yang secara eksplisit diizinkan dan siap dimulai. Cocokkan status Relay dengan Panel; jika hasil ambigu, periksa status tanpa mengirim ulang aksi.
 5. Uji penghentian Companion: nonaktifkan route Companion dan hentikan proses Relay. Periksa Panel, Wings, dan workload melalui jalur langsung. Jangan merotasi kredensial node atau memulihkan database Panel sebagai bagian dari rollback.
 6. Perluas cakupan hanya setelah seluruh bukti dan hasil batas penggunaan disetujui operator. Jika ada pelanggaran batas, kebocoran cakupan, atau rollback gagal, keputusan tetap **HOLD**.
+
+## Runtime kandidat (belum di-deploy)
+
+`npm run companion:candidate` mendukung `RELAY_ENV=production` hanya dengan `RELAY_COMPANION_PRODUCTION_OPT_IN=1`. Runtime bind ke loopback, memakai allowlist rute Companion, dan membutuhkan `RELAY_COMPANION_DATABASE_URL` untuk skema lokal khusus `relay_companion_*`, akun layanan `relay_*`, serta riwayat migrasi 1–57 berstatus `ready`. Runtime tidak melakukan migrasi atau menyalin data staging. Operator harus menyiapkan skema kosong yang memenuhi kontrak dan identitas pilot secara terpisah sebelum startup. Jangan arahkan koneksi ke database Panel.
+
+Aksi **Mulai server** mati secara default. Setelah verifikasi baca dan persetujuan server, `RELAY_COMPANION_ENABLE_START=1` dan `RELAY_COMPANION_START_SERVER=<UUID-yang-disetujui>` membatasi endpoint ke satu server; izin pemilik tetap harus lolos di Pterodactyl. Pakai konfigurasi private yang sama seperti staging dan reverse proxy HTTPS; cabut opt-in dan hentikan proses untuk menonaktifkan Companion.

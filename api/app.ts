@@ -73,7 +73,10 @@ export type Options = {
     origin: string;
     credentials: CompanionCredentials;
     health?: ReturnType<typeof companionHealth>;
-    quickActions?: { dispatch?: typeof fetch };
+    quickActions?: {
+      dispatch?: typeof fetch;
+      allowedServers?: ReadonlySet<string>;
+    };
   };
   applicationDispatchRequest?: typeof fetch;
   fixtureFileRequest?: typeof fetch;
@@ -853,6 +856,11 @@ export async function createApp({
         });
       }
     }
+    const canQuickStart = (id: string) =>
+      Boolean(
+        pterodactylCompanion.quickActions &&
+          (pterodactylCompanion.quickActions.allowedServers?.has(id) ?? true),
+      );
     if (pterodactylCompanion.quickActions) {
       const actions = companionActions(
         pool,
@@ -901,8 +909,10 @@ export async function createApp({
                 : undefined;
               if (!server)
                 return reply.code(404).send({ error: "server_not_found" });
-              if (!server.owner)
-                return reply.code(403).send({ error: "owner_required" });
+              if (!server.owner || !canQuickStart(id))
+                return reply
+                  .code(403)
+                  .send({ error: "quick_start_not_allowed" });
               if (recovery)
                 return { operation: await actions.pending(id, principal.id) };
               const status = await (method === "GET"
@@ -945,10 +955,15 @@ export async function createApp({
           try {
             const items = await inventory(principal.id);
             if (id === undefined) return { items };
-            return (
-              items.find((item) => item.id === id) ??
-              reply.code(404).send({ error: "server_not_found" })
-            );
+            return (() => {
+              const item = items.find((item) => item.id === id);
+              return item
+                ? {
+                    ...item,
+                    canQuickStart: item.owner && canQuickStart(id),
+                  }
+                : reply.code(404).send({ error: "server_not_found" });
+            })();
           } catch (error) {
             if (error instanceof CompanionError)
               return reply.code(error.status).send({ error: error.code });

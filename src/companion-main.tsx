@@ -9,6 +9,7 @@ type Server = {
   state: string;
   panelUrl: string;
   owner: boolean;
+  canQuickStart?: boolean;
 };
 const request = (path: string, init?: RequestInit) =>
   fetch(`/api/v1/${path}`, {
@@ -268,7 +269,9 @@ function Dashboard({ expired }: { expired: () => void }) {
         <>
           <HealthHistory id={id} attempt={attempt} />
           <Incidents key={id} id={id} owner={visible[0].owner} />
-          {visible[0].owner && <QuickStart key={`start-${id}`} id={id} />}
+          {visible[0].canQuickStart && (
+            <QuickStart key={`start-${id}`} id={id} />
+          )}
         </>
       )}
     </section>

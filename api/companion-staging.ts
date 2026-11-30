@@ -1,3 +1,5 @@
+import { UUID_V4 } from "./wings/client";
+import { productionCompanionPool } from "./companion-production";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createApp } from "./app";
@@ -8,16 +10,40 @@ import { stagingMail } from "./staging-mail";
 import { readCompanionConfig } from "./companion-config";
 
 async function main() {
-  if (process.env.RELAY_ENV !== "staging")
-    throw new Error("Companion runtime is qualified only for staging");
+  const production = process.env.RELAY_ENV === "production";
+  if (!production && process.env.RELAY_ENV !== "staging")
+    throw new Error("Select a Companion runtime environment");
+  if (production && process.env.RELAY_COMPANION_PRODUCTION_OPT_IN !== "1")
+    throw new Error("Production Companion requires explicit opt-in");
   const file = process.env.RELAY_COMPANION_CONFIG ?? "";
   const initial = await readCompanionConfig(file);
   const origin = process.env.RELAY_ORIGIN ?? "";
   const port = Number(process.env.RELAY_API_PORT ?? 3200);
   if (!Number.isInteger(port) || port < 1024 || port > 65535)
     throw new Error("Invalid port");
-  const pool = stagingPool(),
-    mail = stagingMail(origin);
+  const pool = production
+    ? productionCompanionPool(process.env)
+    : stagingPool();
+  const mail = production ? undefined : stagingMail(origin);
+  if (production) {
+    const versions = await rows<{ version: number; state: string }>(
+      pool,
+      "SELECT version,state FROM relay_migrations ORDER BY version",
+    );
+    if (
+      versions.length !== 57 ||
+      versions.some(
+        (row, index) => row.version !== index + 1 || row.state !== "ready",
+      )
+    )
+      throw new Error(
+        "Candidate schema must be provisioned before serving traffic",
+      );
+  }
+  const startId = process.env.RELAY_COMPANION_START_SERVER ?? "";
+  const startEnabled = process.env.RELAY_COMPANION_ENABLE_START === "1";
+  if (production && startEnabled && !UUID_V4.test(startId))
+    throw new Error("An approved start server UUID is required");
   const health = companionHealth(pool, initial.targets);
   const app = await createApp({
     companionOnly: true,
@@ -25,11 +51,19 @@ async function main() {
     origin,
     key: keyFrom(process.env.RELAY_TOTP_KEY, "RELAY_TOTP_KEY"),
     pepper: keyFrom(process.env.RELAY_TOKEN_PEPPER, "RELAY_TOKEN_PEPPER"),
-    deliverReset: mail.deliverReset,
+    deliverReset:
+      mail?.deliverReset ??
+      (async () => {
+        throw new Error("Password reset is disabled in Companion");
+      }),
     pterodactylCompanion: {
       origin: initial.upstream,
       health,
-      quickActions: {},
+      quickActions: production
+        ? startEnabled
+          ? { allowedServers: new Set([startId]) }
+          : undefined
+        : {},
       credentials: async (id) => {
         try {
           const current = await readCompanionConfig(file);
@@ -114,7 +148,7 @@ async function main() {
   const timer = setInterval(sample, 60000);
   app.addHook("onClose", async () => {
     clearInterval(timer);
-    mail.close();
+    mail?.close();
     await maintenance;
     await pool.end();
   });
@@ -128,9 +162,14 @@ async function main() {
     );
   await app.listen({ host: "127.0.0.1", port });
   sample();
-  console.log("Relay companion staging ready");
+  console.log(
+    JSON.stringify({
+      event: "companion_ready",
+      mode: production ? "production-candidate" : "staging",
+    }),
+  );
 }
 void main().catch(() => {
-  console.error("Companion staging cannot start. Check configuration.");
+  console.error("Companion cannot start. Check configuration.");
   process.exit(1);
 });
