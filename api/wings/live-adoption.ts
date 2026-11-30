@@ -6932,8 +6932,103 @@ async function main() {
                 ).statusCode,
                 404,
               );
+              const started = performance.now();
+              for (let round = 0; round < 4; round++) {
+                await Promise.all(
+                  Array.from({ length: 8 }, async (_, index) => {
+                    const shared = index % 2 === 0;
+                    const res = await isolated.inject({
+                      url: shared
+                        ? companionPath
+                        : `${companionPath}/${second}`,
+                      headers: shared ? collaborator : ownerSession,
+                    });
+                    assert.equal(res.statusCode, 200);
+                    if (shared) {
+                      assert.ok(
+                        res
+                          .json()
+                          .items.some(
+                            (item: { id: string }) => item.id === uuid,
+                          ),
+                      );
+                      assert.ok(!res.payload.includes(second));
+                    } else assert.equal(res.json().id, second);
+                    assert.ok(
+                      !res.payload.includes(legacyKey) &&
+                        !res.payload.includes(collaboratorKey),
+                    );
+                  }),
+                );
+              }
+              const duration = Math.round(performance.now() - started);
+              assert.ok(
+                duration < 15_000,
+                `Companion read batch took ${duration}ms`,
+              );
+              const excess = await Promise.all(
+                Array.from({ length: 8 }, () =>
+                  isolated.inject({
+                    url: companionPath,
+                    headers: ownerSession,
+                  }),
+                ),
+              );
+              assert.equal(
+                excess.filter((res) => res.statusCode === 200).length,
+                3,
+              );
+              assert.equal(
+                excess.filter((res) => res.statusCode === 429).length,
+                5,
+              );
+              console.log(
+                `Companion staging: 32 scoped reads in ${duration}ms at concurrency 8; excess requests limited`,
+              );
             } finally {
               await isolated.close();
+            }
+            let fault = 429;
+            const upstreamFault = createServer((_req, res) => {
+              if (fault) res.writeHead(fault).end("private-upstream-error");
+            });
+            await new Promise<void>((resolve, reject) => {
+              upstreamFault.once("error", reject);
+              upstreamFault.listen(0, "127.0.0.1", resolve);
+            });
+            const faultAddress = upstreamFault.address();
+            assert.ok(faultAddress && typeof faultAddress !== "string");
+            const faultApp = await createApp({
+              pool,
+              origin,
+              key: identityKey,
+              pepper,
+              deliverReset: mail.deliverReset,
+              pterodactylCompanion: {
+                origin: `http://127.0.0.1:${faultAddress.port}`,
+                credentials: async (id) => companionKeys.get(id),
+              },
+            });
+            try {
+              for (fault of [429, 0]) {
+                const started = performance.now();
+                const res = await faultApp.inject({
+                  url: companionPath,
+                  headers: ownerSession,
+                });
+                assert.equal(res.statusCode, 502);
+                assert.ok(
+                  !res.payload.includes("private-upstream-error") &&
+                    !res.payload.includes(legacyKey),
+                );
+                assert.ok(performance.now() - started < 8000);
+              }
+            } finally {
+              await faultApp.close();
+              upstreamFault.closeAllConnections();
+              await new Promise<void>((resolve) =>
+                upstreamFault.close(() => resolve()),
+              );
             }
             const afterCompanionOff = await fetch(`${legacyBase}/api/client`, {
               headers: { authorization: `Bearer ${legacyKey}` },
