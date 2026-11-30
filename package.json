@@ -18,7 +18,8 @@
     "test:wings": "tsx --test api/wings/*.test.ts",
     "test:eggs": "tsx --test api/eggs/*.test.ts",
     "legacy:preflight": "tsx api/import/legacy-snapshot-cli.ts",
-    "release:pilot": "tsx api/production-pilot-gate.ts"
+    "release:pilot": "tsx api/production-pilot-gate.ts",
+    "build:companion": "vite build --config vite.companion.config.ts"
   },
   "repository": {
     "type": "git",

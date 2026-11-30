@@ -1,0 +1,269 @@
+import { createRoot } from "react-dom/client";
+import { useEffect, useState, type FormEvent } from "react";
+import "./companion.css";
+
+type Server = {
+  id: string;
+  name: string;
+  description: string;
+  state: string;
+  panelUrl: string;
+};
+const request = (path: string, init?: RequestInit) =>
+  fetch(`/api/v1/${path}`, {
+    ...init,
+    signal: init?.signal ?? AbortSignal.timeout(8000),
+    cache: "no-store",
+  });
+const post = (path: string, data?: object) =>
+  request(`auth/${path}`, {
+    method: "POST",
+    headers: {
+      "x-relay-request": "1",
+      ...(data ? { "content-type": "application/json" } : {}),
+    },
+    body: data ? JSON.stringify(data) : undefined,
+  });
+const states: Record<string, string> = {
+  unknown: "Belum dipantau",
+  installing: "Instalasi",
+  suspended: "Ditangguhkan",
+};
+function Companion() {
+  const [phase, setPhase] = useState("checking"),
+    [secret, setSecret] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void request("account")
+      .then((reply) => setPhase(reply.ok ? "signed" : "login"))
+      .catch(() => setPhase("login"));
+  }, []);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError("");
+    try {
+      const reply =
+        phase === "challenge"
+          ? await post("challenge", { code: secret.trim() })
+          : await post("login", { email: data.get("email"), password: secret });
+      if (!reply.ok) throw new Error();
+      setPhase((await reply.json()).twoFactorRequired ? "challenge" : "signed");
+    } catch {
+      setError("Tidak bisa masuk. Periksa data atau coba lagi.");
+    } finally {
+      setSecret("");
+      setBusy(false);
+    }
+  }
+  async function logout() {
+    setBusy(true);
+    setError("");
+    try {
+      if (!(await post("logout")).ok) throw new Error();
+      setPhase("login");
+    } catch {
+      setError("Sesi belum bisa ditutup.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <main>
+      <header>
+        <strong>Relay</strong>
+        <span>Pendamping Pterodactyl</span>
+        {phase === "signed" && (
+          <button type="button" onClick={() => void logout()} disabled={busy}>
+            Keluar
+          </button>
+        )}
+      </header>
+      {error && <p role="alert">{error}</p>}
+      {phase === "checking" ? (
+        <output>Memeriksa sesi…</output>
+      ) : phase === "signed" ? (
+        <Dashboard expired={() => setPhase("login")} />
+      ) : (
+        <form onSubmit={submit}>
+          <h1>{phase === "challenge" ? "Verifikasi dua langkah" : "Masuk"}</h1>
+          {phase !== "challenge" && (
+            <label>
+              Email
+              <input
+                name="email"
+                type="email"
+                autoComplete="username"
+                required
+              />
+            </label>
+          )}
+          <label>
+            {phase === "challenge" ? "Kode verifikasi" : "Kata sandi"}
+            <input
+              type={phase === "challenge" ? "text" : "password"}
+              autoComplete={
+                phase === "challenge" ? "one-time-code" : "current-password"
+              }
+              value={secret}
+              onChange={(event) => setSecret(event.target.value)}
+              required
+            />
+          </label>
+          <button type="submit" disabled={busy}>
+            {phase === "challenge" ? "Verifikasi" : "Masuk"}
+          </button>
+        </form>
+      )}
+    </main>
+  );
+}
+function Dashboard({ expired }: { expired: () => void }) {
+  const [route, setRoute] = useState(location.hash),
+    [search, setSearch] = useState(""),
+    [filter, setFilter] = useState(""),
+    [attempt, reload] = useState(0);
+  const [result, setResult] = useState<{
+    route: string;
+    attempt: number;
+    items: Server[];
+    error?: string;
+  }>();
+  const detail = route.startsWith("#/server/"),
+    id = route.slice(9);
+  useEffect(() => {
+    const update = () => setRoute(location.hash);
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const reply = await request(
+          `companion/servers${detail ? `/${encodeURIComponent(id)}` : ""}`,
+          {
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(8000),
+            ]),
+          },
+        );
+        if (controller.signal.aborted) return;
+        if (reply.status === 401) {
+          expired();
+          return;
+        }
+        if (!reply.ok) {
+          setResult({
+            route,
+            attempt,
+            items: [],
+            error:
+              reply.status === 404
+                ? "Server tidak ditemukan atau tidak diizinkan."
+                : reply.status === 403
+                  ? "Akun Pterodactyl belum terhubung atau akses ditolak."
+                  : "Pterodactyl tidak dapat dihubungi.",
+          });
+          return;
+        }
+        const data = await reply.json();
+        if (!controller.signal.aborted)
+          setResult({ route, attempt, items: detail ? [data] : data.items });
+      } catch {
+        if (!controller.signal.aborted)
+          setResult({
+            route,
+            attempt,
+            items: [],
+            error: "Pterodactyl tidak dapat dihubungi.",
+          });
+      }
+    })();
+    return () => controller.abort();
+  }, [route, detail, id, attempt, expired]);
+  const view =
+    result?.route === route && result.attempt === attempt ? result : undefined;
+  const visible =
+    view?.items.filter(
+      (item) =>
+        detail ||
+        ((!filter || item.state === filter) &&
+          item.name.toLowerCase().includes(search.trim().toLowerCase())),
+    ) ?? [];
+  return (
+    <section>
+      <div className="heading">
+        <div>
+          {detail && <a href="#/">← Semua server</a>}
+          <h1>{detail ? "Detail server" : "Server Anda"}</h1>
+          <p>Inventaris baca-saja dari Pterodactyl.</p>
+        </div>
+        <button type="button" onClick={() => reload(attempt + 1)}>
+          Perbarui
+        </button>
+      </div>
+      {!detail && (
+        <div className="filters">
+          <label>
+            Cari server
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          <label>
+            Status
+            <select
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            >
+              <option value="">Semua status</option>
+              {Object.entries(states).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      {!view ? (
+        <output>Memuat server…</output>
+      ) : view.error ? (
+        <p role="alert">{view.error}</p>
+      ) : visible.length === 0 ? (
+        <output>Tidak ada server yang cocok.</output>
+      ) : (
+        <ul aria-label="Daftar server">
+          {visible.map((item) => (
+            <li key={item.id}>
+              <div>
+                <h2>
+                  {detail ? (
+                    item.name
+                  ) : (
+                    <a href={`#/server/${item.id}`}>{item.name}</a>
+                  )}
+                </h2>
+                {detail && <p>{item.description || "Tidak ada deskripsi."}</p>}
+              </div>
+              <span>{states[item.state]}</span>
+              {detail && (
+                <a href={item.panelUrl} target="_blank" rel="noreferrer">
+                  Buka di Pterodactyl
+                </a>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<Companion />);

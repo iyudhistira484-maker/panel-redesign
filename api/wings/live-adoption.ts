@@ -1591,12 +1591,10 @@ async function main() {
         });
         assert.equal(mirrored.statusCode, 200);
         assert.deepEqual(
-          mirrored
-            .json()
-            .items.map((item: { id: string; name: string }) => ({
-              id: item.id,
-              name: item.name,
-            })),
+          mirrored.json().items.map((item: { id: string; name: string }) => ({
+            id: item.id,
+            name: item.name,
+          })),
           expected,
         );
         assert.ok(!mirrored.payload.includes(token));
@@ -1634,6 +1632,7 @@ async function main() {
           .statusCode,
         403,
       );
+      companionKeys.set(sharedIdentity, collaboratorKey);
       console.log(
         "::notice::Companion inventory matched real Pterodactyl owner and collaborator scopes; unlinked and anonymous sessions denied",
       );
@@ -6780,6 +6779,8 @@ async function main() {
               [
                 "test",
                 "tests/wings-browser-live.spec.ts",
+                "tests/companion-browser-live.spec.ts",
+                "--workers=1",
                 "--reporter=line,github",
               ],
               {
