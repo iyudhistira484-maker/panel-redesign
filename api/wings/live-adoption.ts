@@ -6932,16 +6932,31 @@ async function main() {
                 ).statusCode,
                 404,
               );
+              const rounds = process.env.RELAY_COMPANION_SOAK === "1" ? 12 : 4;
+              const counts = () =>
+                rows(
+                  pool,
+                  `SELECT
+                (SELECT COUNT(*) FROM companion_health_checks) AS probes,
+                (SELECT COUNT(*) FROM companion_incident_notes) AS notes,
+                (SELECT COUNT(*) FROM companion_quick_actions) AS actions,
+                (SELECT COUNT(*) FROM companion_notification_preferences) AS preferences`,
+                );
+              const before = await counts();
+              const rssBefore = process.memoryUsage.rss();
+              const latency: number[] = [];
               const started = performance.now();
-              for (let round = 0; round < 4; round++) {
+              for (let round = 0; round < rounds; round++) {
                 if (round > 0) await delay(21_000);
                 await Promise.all(
                   Array.from({ length: 8 }, async (_, index) => {
                     const shared = index % 2 === 0;
+                    const readStarted = performance.now();
                     const res = await isolated.inject({
                       url: shared ? companionPath : `${companionPath}/${uuid}`,
                       headers: shared ? collaborator : ownerSession,
                     });
+                    latency.push(performance.now() - readStarted);
                     assert.equal(
                       res.statusCode,
                       200,
@@ -6966,8 +6981,21 @@ async function main() {
               }
               const duration = Math.round(performance.now() - started);
               assert.ok(
-                duration < 85_000,
+                duration < (rounds - 1) * 21_000 + 22_000,
                 `Companion read batch took ${duration}ms`,
+              );
+              assert.deepEqual(
+                await counts(),
+                before,
+                "Read soak must not write any companion state",
+              );
+              latency.sort((a, b) => a - b);
+              const p95 = Math.round(
+                latency[Math.ceil(latency.length * 0.95) - 1],
+              );
+              assert.ok(p95 < 5_000, `Companion read p95 ${p95}ms`);
+              console.log(
+                `::notice::Companion staging soak: requests=${latency.length} concurrency=8 duration_ms=${duration} p95_ms=${p95} harness_rss_delta_bytes=${process.memoryUsage.rss() - rssBefore} companion_rows_delta=0`,
               );
               const anonymousRead = () =>
                 isolated.inject({
@@ -6989,7 +7017,7 @@ async function main() {
                 [429, 429, 429, 429],
               );
               console.log(
-                `Companion staging: 32 scoped reads in ${duration}ms at concurrency 8; excess requests limited`,
+                "Companion staging: anonymous overflow requests limited",
               );
             } finally {
               await isolated.close();
