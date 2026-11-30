@@ -3,7 +3,7 @@ import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createApp } from "./app";
 import { companionHealth, type Target } from "./companion-health";
-import { stagingPool } from "./db";
+import { rows, stagingPool } from "./db";
 import { keyFrom } from "./security";
 import { stagingMail } from "./staging-mail";
 import { UUID_V4 } from "./wings/client";
@@ -99,15 +99,60 @@ async function main() {
       }
     },
   );
-  const sample = () =>
-    void health
-      .sample()
-      .catch(() => console.error("Companion health sample failed"));
+  let maintenance: Promise<void> | undefined;
+  async function sweep() {
+    const connection = await pool.getConnection();
+    let locked = false;
+    try {
+      const [result] = await rows<{ acquired: number }>(
+        connection,
+        "SELECT GET_LOCK(CONCAT(DATABASE(), ':companion-health'),0) AS acquired",
+      );
+      locked = result?.acquired === 1;
+      if (!locked) return;
+      const started = performance.now();
+      await health.sample();
+      await connection.execute(
+        "DELETE FROM companion_health_checks WHERE checked_at < CURRENT_TIMESTAMP - INTERVAL 90 DAY ORDER BY checked_at,id LIMIT 256",
+      );
+      console.log(
+        JSON.stringify({
+          event: "companion_health_cycle",
+          targets: initial.targets.length,
+          elapsedMs: Math.round(performance.now() - started),
+        }),
+      );
+    } finally {
+      try {
+        if (locked)
+          await connection.execute(
+            "SELECT RELEASE_LOCK(CONCAT(DATABASE(), ':companion-health'))",
+          );
+        connection.release();
+      } catch {
+        connection.destroy();
+        console.error(
+          JSON.stringify({ event: "companion_health_lock_release_failed" }),
+        );
+      }
+    }
+  }
+  const sample = () => {
+    maintenance ??= sweep()
+      .catch(() =>
+        console.error(
+          JSON.stringify({ event: "companion_health_cycle_failed" }),
+        ),
+      )
+      .finally(() => {
+        maintenance = undefined;
+      });
+  };
   const timer = setInterval(sample, 60000);
   app.addHook("onClose", async () => {
     clearInterval(timer);
     mail.close();
-    await health.wait().catch(() => {});
+    await maintenance;
     await pool.end();
   });
   for (const signal of ["SIGINT", "SIGTERM"] as const)

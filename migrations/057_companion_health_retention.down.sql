@@ -1,0 +1,1 @@
+ALTER TABLE companion_health_checks DROP INDEX companion_health_retention;

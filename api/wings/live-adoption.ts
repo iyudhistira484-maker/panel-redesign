@@ -6938,12 +6938,14 @@ async function main() {
                   Array.from({ length: 8 }, async (_, index) => {
                     const shared = index % 2 === 0;
                     const res = await isolated.inject({
-                      url: shared
-                        ? companionPath
-                        : `${companionPath}/${second}`,
+                      url: shared ? companionPath : `${companionPath}/${uuid}`,
                       headers: shared ? collaborator : ownerSession,
                     });
-                    assert.equal(res.statusCode, 200);
+                    assert.equal(
+                      res.statusCode,
+                      200,
+                      `Scoped read round ${round}, shared=${shared}`,
+                    );
                     if (shared) {
                       assert.ok(
                         res
@@ -6953,7 +6955,7 @@ async function main() {
                           ),
                       );
                       assert.ok(!res.payload.includes(second));
-                    } else assert.equal(res.json().id, second);
+                    } else assert.equal(res.json().id, uuid);
                     assert.ok(
                       !res.payload.includes(legacyKey) &&
                         !res.payload.includes(collaboratorKey),
@@ -6967,20 +6969,22 @@ async function main() {
                 `Companion read batch took ${duration}ms`,
               );
               const excess = await Promise.all(
-                Array.from({ length: 8 }, () =>
+                Array.from({ length: 24 }, () =>
                   isolated.inject({
                     url: companionPath,
-                    headers: ownerSession,
+                    remoteAddress: "127.0.0.9",
                   }),
                 ),
               );
               assert.equal(
-                excess.filter((res) => res.statusCode === 200).length,
-                3,
+                excess.filter((res) => res.statusCode === 401).length,
+                20,
+                "Uncredentialed requests within route allowance",
               );
               assert.equal(
                 excess.filter((res) => res.statusCode === 429).length,
-                5,
+                4,
+                "Requests beyond the route allowance",
               );
               console.log(
                 `Companion staging: 32 scoped reads in ${duration}ms at concurrency 8; excess requests limited`,
@@ -7074,6 +7078,11 @@ async function main() {
             for (const output of [failure.stdout, failure.stderr])
               if (output)
                 console.log(output.replaceAll(password, "[redacted]"));
+            if (!failure.stdout && !failure.stderr && error instanceof Error) {
+              console.error(
+                `Companion qualification failed: ${error.message.replaceAll(password, "[redacted]")}`,
+              );
+            }
             throw new Error("Disposable Wings browser contract failed");
           } finally {
             await writeFile(config, browserLegacyRemote);

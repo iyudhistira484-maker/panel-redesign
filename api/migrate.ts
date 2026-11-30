@@ -79,6 +79,7 @@ export async function migrate(pool: Pool, direction: "up" | "down") {
         { version: 54, file: "054_companion_health" },
         { version: 55, file: "055_companion_incidents" },
         { version: 56, file: "056_companion_quick_actions" },
+        { version: 57, file: "057_companion_health_retention" },
       ];
       if (direction === "down") migrations.reverse();
       for (const { version, file } of migrations) {
