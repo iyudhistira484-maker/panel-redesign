@@ -27,3 +27,19 @@ test("production candidate fails closed and uses a bounded, dedicated loopback d
   assert.equal(productionCompanionOptions(env).connectionLimit, 4);
   assert.equal(productionCompanionOptions(env).queueLimit, 16);
 });
+
+test("candidate migrations cannot downgrade or initialize without opt-in", async () => {
+  const { migrate } = await import("./migrate");
+  const forbiddenPool = {
+    getConnection: () =>
+      assert.fail("guard must run before opening a connection"),
+  } as never;
+  await assert.rejects(
+    migrate(forbiddenPool, "down", "companion-candidate"),
+    /only supports up/,
+  );
+  await assert.rejects(
+    migrate(forbiddenPool, "up", "companion-candidate"),
+    /explicit opt-in/,
+  );
+});

@@ -1,14 +1,32 @@
 import type { Pool } from "mysql2/promise";
 import { readFile } from "node:fs/promises";
 import { rows } from "./db";
-export async function migrate(pool: Pool, direction: "up" | "down") {
+export async function migrate(
+  pool: Pool,
+  direction: "up" | "down",
+  mode: "staging" | "companion-candidate" = "staging",
+) {
+  const candidate = mode === "companion-candidate";
+  if (
+    candidate &&
+    (direction !== "up" ||
+      process.env.RELAY_ENV !== "production" ||
+      process.env.RELAY_COMPANION_PRODUCTION_OPT_IN !== "1" ||
+      process.env.RELAY_COMPANION_SCHEMA_INIT !== "1")
+  )
+    throw new Error(
+      "Candidate schema initialization requires explicit opt-in and only supports up",
+    );
   const connection = await pool.getConnection();
   try {
     const database = (
       await rows<{ name: string }>(connection, "SELECT DATABASE() AS name")
     )[0]?.name;
-    if (!/^relay_(staging|test)(_[a-z0-9]+)?$/.test(database ?? ""))
-      throw new Error("Dedicated staging database required");
+    const names = candidate
+      ? /^relay_companion_[a-z0-9]{1,24}$/
+      : /^relay_(staging|test)(_[a-z0-9]+)?$/;
+    if (!names.test(database ?? ""))
+      throw new Error("Dedicated Relay database required");
     const lock = `${database}:relay-migrations`;
     if (
       (
@@ -19,6 +37,18 @@ export async function migrate(pool: Pool, direction: "up" | "down") {
     )
       throw new Error("Migration lock unavailable");
     try {
+      if (
+        candidate &&
+        (
+          await rows(
+            connection,
+            "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() LIMIT 1",
+          )
+        ).length
+      )
+        throw new Error(
+          "Candidate schema initialization requires a completely empty database",
+        );
       await connection.execute(
         "CREATE TABLE IF NOT EXISTS relay_migrations (version INT PRIMARY KEY, state ENUM('applying','ready','reverting') NOT NULL) ENGINE=InnoDB",
       );

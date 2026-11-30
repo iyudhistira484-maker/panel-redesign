@@ -21,7 +21,8 @@
     "release:pilot": "tsx api/production-pilot-gate.ts",
     "build:companion": "vite build --config vite.companion.config.ts",
     "companion:staging": "tsx api/companion-staging.ts",
-    "companion:candidate": "tsx api/companion-staging.ts"
+    "companion:candidate": "tsx api/companion-staging.ts",
+    "companion:schema-init": "tsx api/companion-schema-init.ts"
   },
   "repository": {
     "type": "git",
