@@ -219,6 +219,7 @@ function Dashboard({ expired }: { expired: () => void }) {
           <label>
             Status
             <select
+              aria-label="Status"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
             >
