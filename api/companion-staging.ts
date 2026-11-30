@@ -20,6 +20,7 @@ async function main() {
     mail = stagingMail(origin);
   const health = companionHealth(pool, initial.targets);
   const app = await createApp({
+    companionOnly: true,
     pool,
     origin,
     key: keyFrom(process.env.RELAY_TOTP_KEY, "RELAY_TOTP_KEY"),

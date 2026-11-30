@@ -6903,6 +6903,7 @@ async function main() {
               },
             );
             const isolated = await createApp({
+              companionOnly: true,
               pool,
               origin,
               key: identityKey,

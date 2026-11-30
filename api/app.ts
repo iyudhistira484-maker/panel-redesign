@@ -1,3 +1,4 @@
+import { companionRouteAllowed } from "./companion-surface";
 import { companionActions } from "./companion-actions";
 import {
   companionIncidents,
@@ -61,6 +62,7 @@ export type ResetMessage = {
   token: string;
 };
 export type Options = {
+  companionOnly?: boolean;
   pool: Pool;
   origin: string;
   key: Buffer;
@@ -145,6 +147,7 @@ export async function createApp({
   pepper,
   deliverReset,
   pterodactylCompanion,
+  companionOnly,
   wingsTestNode,
   applicationDispatchRequest,
   fixtureFileRequest,
@@ -271,6 +274,11 @@ export async function createApp({
     );
   app.addHook("onRequest", async (req, reply) => {
     reply.header("Cache-Control", "no-store");
+    if (
+      companionOnly &&
+      !companionRouteAllowed(req.method, req.routeOptions.url)
+    )
+      return reply.code(404).send({ error: "not_found" });
     if (
       !(
         wingsTestNode &&
