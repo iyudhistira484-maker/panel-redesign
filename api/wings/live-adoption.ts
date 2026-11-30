@@ -418,6 +418,16 @@ async function main() {
     },
   ];
   const health = companionHealth(pool, healthTargets);
+  let companionStartDispatches = 0;
+  const companionPowerFixture: typeof fetch = async (input, init) => {
+    const result = await fetch(input, init);
+    companionStartDispatches++;
+    if (result.status === 204) {
+      await result.body?.cancel();
+      throw new TypeError("Disposable upstream start acknowledgement lost");
+    }
+    return result;
+  };
   const companionKeys = new Map<string, string>();
   const relayFor = (configured: typeof node, database = pool) =>
     createApp({
@@ -426,6 +436,7 @@ async function main() {
             pterodactylCompanion: {
               origin: "http://127.0.0.1:13202",
               health,
+              quickActions: { dispatch: companionPowerFixture },
               credentials: async (id: string) => companionKeys.get(id),
             },
           }
@@ -6865,6 +6876,7 @@ async function main() {
                     : 255_000,
               },
             );
+            assert.equal(companionStartDispatches, 1);
             assert.equal(browserDropCount, 4);
             assert.equal(partialZipSocketCuts, 1);
             assert.equal(partialBinarySocketCuts, 1);

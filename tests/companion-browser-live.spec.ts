@@ -1,3 +1,4 @@
+import { WingsClient } from "../api/wings/client";
 import assert from "node:assert/strict";
 import { expect, test } from "@playwright/test";
 
@@ -104,11 +105,69 @@ test("companion desktop and mobile mirror scoped Pterodactyl inventory", async (
             expect.objectContaining({ status: "unreachable" }),
           ]),
         });
+        const quick = page.getByRole("region", { name: "Aksi cepat" });
+        const actionUrl = `${origin}/api/v1/companion/servers/${id}/quick-start`;
+        const wings = new WingsClient({
+          origin: "http://127.0.0.1:18080",
+          tokenId: process.env.RELAY_WINGS_TEST_TOKEN_ID ?? "",
+          token: process.env.RELAY_WINGS_TEST_TOKEN ?? "",
+        });
+        expect(await wings.state(id)).toBe("offline");
+        try {
+          await quick
+            .getByRole("button", { name: "Mulai server", exact: true })
+            .click();
+          const action = page.waitForResponse(
+            (response) => response.url() === actionUrl,
+          );
+          await quick.getByRole("button", { name: "Konfirmasi mulai" }).click();
+          const reply = await action;
+          expect(reply.status()).toBe(202);
+          const pending = await reply.json();
+          await expect(
+            quick.getByText("Mulai belum terkonfirmasi."),
+          ).toBeVisible();
+          const replay = await context.request.post(actionUrl, {
+            headers: { origin, "x-relay-request": "1" },
+            data: { requestId: pending.requestId, confirm: true },
+          });
+          expect(replay.status()).toBe(202);
+          expect(await replay.json()).toEqual(pending);
+          await expect
+            .poll(() => wings.state(id), { timeout: 10000 })
+            .toBe("running");
+          await quick
+            .getByRole("button", { name: "Periksa hasil mulai" })
+            .click();
+          await expect(
+            quick.getByText("Server teramati berjalan."),
+          ).toBeVisible();
+        } finally {
+          if ((await wings.state(id)) !== "offline")
+            await wings.power(id, "stop");
+          await expect
+            .poll(() => wings.state(id), { timeout: 12000 })
+            .toBe("offline");
+        }
       } else {
         await expect(incidents.getByText(note, { exact: true })).toBeVisible();
         await expect(
           incidents.getByRole("button", { name: "Simpan catatan" }),
         ).toHaveCount(0);
+        await expect(
+          page.getByRole("region", { name: "Aksi cepat" }),
+        ).toHaveCount(0);
+        expect(
+          (
+            await context.request.post(
+              `${origin}/api/v1/companion/servers/${id}/quick-start`,
+              {
+                headers: { origin, "x-relay-request": "1" },
+                data: { requestId: crypto.randomUUID(), confirm: true },
+              },
+            )
+          ).status(),
+        ).toBe(403);
         const headers = { origin, "x-relay-request": "1" };
         expect(
           (

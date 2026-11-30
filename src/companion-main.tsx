@@ -268,6 +268,7 @@ function Dashboard({ expired }: { expired: () => void }) {
         <>
           <HealthHistory id={id} attempt={attempt} />
           <Incidents key={id} id={id} owner={visible[0].owner} />
+          {visible[0].owner && <QuickStart key={`start-${id}`} id={id} />}
         </>
       )}
     </section>
@@ -448,6 +449,72 @@ function Incidents({ id, owner }: { id: string; owner: boolean }) {
             </form>
           )}
         </>
+      )}
+    </section>
+  );
+}
+function QuickStart({ id }: { id: string }) {
+  const [confirm, setConfirm] = useState(false),
+    [operation, setOperation] = useState<{
+      requestId: string;
+      status: string;
+    }>(),
+    [busy, setBusy] = useState(false);
+  const base = `companion/servers/${encodeURIComponent(id)}/quick-start`;
+  async function run(check: boolean) {
+    const requestId = operation?.requestId ?? crypto.randomUUID();
+    setBusy(true);
+    setConfirm(false);
+    setOperation({ requestId, status: "pending" });
+    try {
+      const response = check
+        ? await request(`${base}/${requestId}`)
+        : await request(base, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-relay-request": "1",
+            },
+            body: JSON.stringify({ requestId, confirm: true }),
+          });
+      if (response.ok) {
+        const result = await response.json();
+        setOperation({ requestId, status: result.status });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section aria-label="Aksi cepat">
+      <h2>Aksi cepat</h2>
+      {!operation && (
+        <button type="button" disabled={busy} onClick={() => setConfirm(true)}>
+          Mulai server
+        </button>
+      )}
+      {confirm && (
+        <button type="button" onClick={() => void run(false).catch(() => {})}>
+          Konfirmasi mulai
+        </button>
+      )}
+      {operation && (
+        <output>
+          {operation.status === "verified"
+            ? "Server teramati berjalan."
+            : operation.status === "rejected"
+              ? "Permintaan mulai ditolak."
+              : "Mulai belum terkonfirmasi."}
+        </output>
+      )}
+      {operation?.status === "pending" && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run(true).catch(() => {})}
+        >
+          Periksa hasil mulai
+        </button>
       )}
     </section>
   );

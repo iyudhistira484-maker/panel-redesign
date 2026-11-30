@@ -1,3 +1,4 @@
+import { companionActions } from "./companion-actions";
 import { companionIncidents } from "./companion-incidents";
 import type { companionHealth } from "./companion-health";
 import {
@@ -67,6 +68,7 @@ export type Options = {
     origin: string;
     credentials: CompanionCredentials;
     health?: ReturnType<typeof companionHealth>;
+    quickActions?: { dispatch?: typeof fetch };
   };
   applicationDispatchRequest?: typeof fetch;
   fixtureFileRequest?: typeof fetch;
@@ -833,6 +835,71 @@ export async function createApp({
                       .filter((item) => item.status !== "healthy")
                       .slice(0, 10),
               };
+            } catch (error) {
+              if (error instanceof CompanionError)
+                return reply.code(error.status).send({ error: error.code });
+              throw error;
+            }
+          },
+        });
+      }
+    }
+    if (pterodactylCompanion.quickActions) {
+      const actions = companionActions(
+        pool,
+        pterodactylCompanion.origin,
+        pterodactylCompanion.credentials,
+        pterodactylCompanion.quickActions.dispatch,
+      );
+      for (const [method, path] of [
+        ["POST", "quick-start"],
+        ["GET", "quick-start/:requestId"],
+      ] as const) {
+        app.route<{
+          Params: { id: string; requestId?: string };
+          Body: { requestId?: unknown; confirm?: unknown };
+        }>({
+          method,
+          url: `/api/v1/companion/servers/:id/${path}`,
+          bodyLimit: 512,
+          config: { rateLimit: { max: 12, timeWindow: "1 minute" } },
+          handler: async (req, reply) => {
+            const principal = await actor(
+              req.cookies[sessionCookie],
+              req.headers.authorization,
+            );
+            if (principal?.channel !== "session")
+              return reply.code(401).send({ error: "unauthenticated" });
+            const { id } = req.params;
+            const requestId =
+              method === "GET" ? req.params.requestId : req.body?.requestId;
+            if (
+              typeof requestId !== "string" ||
+              !UUID_V4.test(requestId) ||
+              (method === "POST" &&
+                (req.body?.confirm !== true ||
+                  Object.keys(req.body).length !== 2))
+            )
+              return reply.code(400).send({ error: "invalid_confirmation" });
+            try {
+              const server = UUID_V4.test(id)
+                ? (await inventory(principal.id)).find((item) => item.id === id)
+                : undefined;
+              if (!server)
+                return reply.code(404).send({ error: "server_not_found" });
+              if (!server.owner)
+                return reply.code(403).send({ error: "owner_required" });
+              const status = await (method === "GET"
+                ? actions.check(id, requestId, principal.id, server.identifier)
+                : actions.start(
+                    id,
+                    requestId,
+                    principal.id,
+                    server.identifier,
+                  ));
+              return reply
+                .code(method === "POST" && status === "pending" ? 202 : 200)
+                .send({ status, requestId });
             } catch (error) {
               if (error instanceof CompanionError)
                 return reply.code(error.status).send({ error: error.code });

@@ -12,7 +12,7 @@ export class CompanionError extends Error {
   }
 }
 const bad = () => new CompanionError(502, "pterodactyl_inventory_unavailable");
-async function boundedJson(response: Response) {
+export async function boundedJson(response: Response) {
   const reader = response.body?.getReader();
   if (!reader) throw bad();
   const decoder = new TextDecoder("utf-8", { fatal: true });

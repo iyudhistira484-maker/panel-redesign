@@ -78,6 +78,7 @@ export async function migrate(pool: Pool, direction: "up" | "down") {
         { version: 53, file: "053_fixture_binary_cleanup" },
         { version: 54, file: "054_companion_health" },
         { version: 55, file: "055_companion_incidents" },
+        { version: 56, file: "056_companion_quick_actions" },
       ];
       if (direction === "down") migrations.reverse();
       for (const { version, file } of migrations) {
