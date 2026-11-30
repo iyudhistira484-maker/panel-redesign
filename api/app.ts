@@ -1,3 +1,4 @@
+import type { companionHealth } from "./companion-health";
 import {
   CompanionError,
   companionInventory,
@@ -61,7 +62,11 @@ export type Options = {
   pepper: Buffer;
   deliverReset: (message: ResetMessage) => Promise<void>;
   wingsTestNode?: WingsNode;
-  pterodactylCompanion?: { origin: string; credentials: CompanionCredentials };
+  pterodactylCompanion?: {
+    origin: string;
+    credentials: CompanionCredentials;
+    health?: ReturnType<typeof companionHealth>;
+  };
   applicationDispatchRequest?: typeof fetch;
   fixtureFileRequest?: typeof fetch;
   verifyApplicationDeletion?: (id: string) => Promise<boolean>;
@@ -718,6 +723,35 @@ export async function createApp({
       pterodactylCompanion.origin,
       pterodactylCompanion.credentials,
     );
+    if (pterodactylCompanion.health)
+      app.get<{ Params: { id: string } }>(
+        "/api/v1/companion/servers/:id/health",
+        { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+        async (req, reply) => {
+          const principal = await actor(
+            req.cookies[sessionCookie],
+            req.headers.authorization,
+          );
+          if (principal?.channel !== "session")
+            return reply.code(401).send({ error: "unauthenticated" });
+          try {
+            if (
+              !UUID_V4.test(req.params.id) ||
+              !(await inventory(principal.id)).some(
+                (item) => item.id === req.params.id,
+              )
+            )
+              return reply.code(404).send({ error: "server_not_found" });
+            return {
+              items: await pterodactylCompanion.health?.history(req.params.id),
+            };
+          } catch (error) {
+            if (error instanceof CompanionError)
+              return reply.code(error.status).send({ error: error.code });
+            throw error;
+          }
+        },
+      );
     for (const url of [
       "/api/v1/companion/servers",
       "/api/v1/companion/servers/:id",

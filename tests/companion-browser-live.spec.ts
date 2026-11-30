@@ -63,6 +63,15 @@ test("companion desktop and mobile mirror scoped Pterodactyl inventory", async (
         "href",
         `http://127.0.0.1:13202/server/${id.slice(0, 8)}`,
       );
+      const timeline = page.getByRole("region", { name: "Timeline Kesehatan" });
+      for (const protocol of ["HTTP", "TCP"]) {
+        await expect(
+          timeline.getByText(`${protocol} · Sehat`, { exact: true }),
+        ).toHaveCount(2);
+        await expect(
+          timeline.getByText(`${protocol} · Tidak terjangkau`, { exact: true }),
+        ).toHaveCount(1);
+      }
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);

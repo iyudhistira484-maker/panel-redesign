@@ -1,3 +1,4 @@
+import { companionHealth } from "../companion-health";
 import { createServer, request as httpRequest } from "node:http";
 import { extractFixtureTar } from "./fixture-tar";
 import { setTimeout as delay } from "node:timers/promises";
@@ -403,6 +404,20 @@ async function main() {
       hop.close();
     }
   };
+  const healthTargets = [
+    {
+      serverId: uuid,
+      protocol: "http" as const,
+      url: "http://127.0.0.1:18132/health",
+    },
+    {
+      serverId: uuid,
+      protocol: "tcp" as const,
+      host: "127.0.0.1",
+      port: 18133,
+    },
+  ];
+  const health = companionHealth(pool, healthTargets);
   const companionKeys = new Map<string, string>();
   const relayFor = (configured: typeof node, database = pool) =>
     createApp({
@@ -410,6 +425,7 @@ async function main() {
         ? {
             pterodactylCompanion: {
               origin: "http://127.0.0.1:13202",
+              health,
               credentials: async (id: string) => companionKeys.get(id),
             },
           }
@@ -1633,6 +1649,59 @@ async function main() {
         403,
       );
       companionKeys.set(sharedIdentity, collaboratorKey);
+      let available = true;
+      const httpProbe = createServer((_req, res) =>
+        res.writeHead(available ? 204 : 503).end(),
+      );
+      const tcpProbe = createServer((_req, res) => res.end());
+      type ProbeServer = typeof httpProbe;
+      const listenProbe = (probe: ProbeServer, port: number) =>
+        new Promise<void>((resolve, reject) => {
+          probe.once("error", reject);
+          probe.listen(port, "127.0.0.1", resolve);
+        });
+      const stopProbe = (probe: ProbeServer) =>
+        new Promise<void>((resolve) => probe.close(() => resolve()));
+      try {
+        await listenProbe(httpProbe, 18132);
+        await listenProbe(tcpProbe, 18133);
+        await health.sample();
+        await health.sample();
+        available = false;
+        await stopProbe(tcpProbe);
+        await health.sample();
+        available = true;
+        await listenProbe(tcpProbe, 18133);
+        await companionHealth(pool, healthTargets).sample();
+        const healthPath = `${companionPath}/${uuid}/health`;
+        const result = await relay.inject({
+          url: healthPath,
+          headers: ownerSession,
+        });
+        assert.equal(result.statusCode, 200);
+        for (const protocol of ["http", "tcp"]) {
+          assert.deepEqual(
+            result
+              .json()
+              .items.filter(
+                (item: { protocol: string }) => item.protocol === protocol,
+              )
+              .map((item: { status: string }) => item.status),
+            ["healthy", "unreachable", "healthy"],
+          );
+        }
+        assert.equal(
+          (
+            await relay.inject({
+              url: `${companionPath}/${second}/health`,
+              headers: collaborator,
+            })
+          ).statusCode,
+          404,
+        );
+      } finally {
+        await Promise.all([stopProbe(httpProbe), stopProbe(tcpProbe)]);
+      }
       console.log(
         "::notice::Companion inventory matched real Pterodactyl owner and collaborator scopes; unlinked and anonymous sessions denied",
       );

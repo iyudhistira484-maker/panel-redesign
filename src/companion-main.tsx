@@ -263,6 +263,71 @@ function Dashboard({ expired }: { expired: () => void }) {
           ))}
         </ul>
       )}
+      {detail && visible.length === 1 && (
+        <HealthHistory id={id} attempt={attempt} />
+      )}
+    </section>
+  );
+}
+type Check = { protocol: string; status: string; checkedAt: string };
+function HealthHistory({ id, attempt }: { id: string; attempt: number }) {
+  const [result, setResult] = useState<{
+    id: string;
+    attempt: number;
+    items?: Check[];
+  }>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const reply = await request(
+          `companion/servers/${encodeURIComponent(id)}/health`,
+          {
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(8000),
+            ]),
+          },
+        );
+        if (!reply.ok) throw new Error();
+        const data = await reply.json();
+        if (!controller.signal.aborted)
+          setResult({ id, attempt, items: data.items });
+      } catch {
+        if (!controller.signal.aborted) setResult({ id, attempt });
+      }
+    })();
+    return () => controller.abort();
+  }, [id, attempt]);
+  const view =
+    result?.id === id && result.attempt === attempt ? result : undefined;
+  const labels: Record<string, string> = {
+    healthy: "Sehat",
+    unreachable: "Tidak terjangkau",
+    probe_error: "Probe bermasalah",
+  };
+  return (
+    <section aria-label="Timeline Kesehatan">
+      <h2>Timeline Kesehatan</h2>
+      <p>Hasil probe layanan, bukan status Wings.</p>
+      {!view ? (
+        <output>Memuat riwayat…</output>
+      ) : !view.items ? (
+        <output>Riwayat tidak tersedia.</output>
+      ) : view.items.length === 0 ? (
+        <output>Belum ada riwayat probe.</output>
+      ) : (
+        <ol>
+          {view.items.map((item, index) => (
+            <li key={`${item.checkedAt}-${item.protocol}-${index}`}>
+              <strong>
+                {item.protocol.toUpperCase()} · {labels[item.status]}
+              </strong>
+              <time dateTime={item.checkedAt}>{item.checkedAt}</time>
+            </li>
+          ))}
+        </ol>
+      )}
     </section>
   );
 }
