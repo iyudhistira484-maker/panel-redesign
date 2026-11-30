@@ -1,55 +1,17 @@
-import { constants } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createApp } from "./app";
-import { companionHealth, type Target } from "./companion-health";
+import { companionHealth } from "./companion-health";
 import { rows, stagingPool } from "./db";
 import { keyFrom } from "./security";
 import { stagingMail } from "./staging-mail";
-import { UUID_V4 } from "./wings/client";
+import { readCompanionConfig } from "./companion-config";
 
-async function config(path: string) {
-  if (!path.startsWith("/"))
-    throw new Error("Use an absolute operator-owned configuration path");
-  const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const stat = await fd.stat();
-    if (
-      !stat.isFile() ||
-      stat.uid !== process.getuid?.() ||
-      (stat.mode & 0o077) !== 0 ||
-      stat.size > 65536
-    )
-      throw new Error("Use a private operator-readable companion config");
-    const parsed = JSON.parse(await fd.readFile("utf8")) as {
-      upstream: string;
-      accounts: Record<string, string>;
-      targets: Target[];
-    };
-    if (
-      !parsed ||
-      typeof parsed.upstream !== "string" ||
-      !parsed.accounts ||
-      Array.isArray(parsed.accounts) ||
-      !Array.isArray(parsed.targets) ||
-      Object.entries(parsed.accounts).some(
-        ([id, token]) =>
-          !UUID_V4.test(id) ||
-          typeof token !== "string" ||
-          !/^ptlc_[A-Za-z0-9]{20,128}$/.test(token),
-      )
-    )
-      throw new Error("Invalid companion config");
-    return parsed;
-  } finally {
-    await fd.close();
-  }
-}
 async function main() {
   if (process.env.RELAY_ENV !== "staging")
     throw new Error("Companion runtime is qualified only for staging");
   const file = process.env.RELAY_COMPANION_CONFIG ?? "";
-  const initial = await config(file);
+  const initial = await readCompanionConfig(file);
   const origin = process.env.RELAY_ORIGIN ?? "";
   const port = Number(process.env.RELAY_API_PORT ?? 3200);
   if (!Number.isInteger(port) || port < 1024 || port > 65535)
@@ -69,7 +31,7 @@ async function main() {
       quickActions: {},
       credentials: async (id) => {
         try {
-          const current = await config(file);
+          const current = await readCompanionConfig(file);
           return current.upstream === initial.upstream
             ? current.accounts[id]
             : undefined;
