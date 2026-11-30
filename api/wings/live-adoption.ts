@@ -6969,23 +6969,24 @@ async function main() {
                 duration < 85_000,
                 `Companion read batch took ${duration}ms`,
               );
+              const anonymousRead = () =>
+                isolated.inject({
+                  url: companionPath,
+                  remoteAddress: "127.0.0.9",
+                });
+              for (let request = 0; request < 20; request++) {
+                assert.equal(
+                  (await anonymousRead()).statusCode,
+                  401,
+                  `Anonymous request ${request + 1} within allowance`,
+                );
+              }
               const excess = await Promise.all(
-                Array.from({ length: 24 }, () =>
-                  isolated.inject({
-                    url: companionPath,
-                    remoteAddress: "127.0.0.9",
-                  }),
-                ),
+                Array.from({ length: 4 }, anonymousRead),
               );
-              assert.equal(
-                excess.filter((res) => res.statusCode === 401).length,
-                20,
-                "Uncredentialed requests within route allowance",
-              );
-              assert.equal(
-                excess.filter((res) => res.statusCode === 429).length,
-                4,
-                "Requests beyond the route allowance",
+              assert.deepEqual(
+                excess.map((res) => res.statusCode),
+                [429, 429, 429, 429],
               );
               console.log(
                 `Companion staging: 32 scoped reads in ${duration}ms at concurrency 8; excess requests limited`,
