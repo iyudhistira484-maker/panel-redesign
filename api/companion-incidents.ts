@@ -1,6 +1,18 @@
 import type { Pool } from "mysql2/promise";
 import { rows, transaction } from "./db";
 
+/** In-app summary: show only the most recent non-healthy transition for each probe. */
+export function summarizeProbeNotifications<
+  T extends { protocol: string; status: string },
+>(newestFirst: readonly T[]) {
+  const seen = new Set<string>();
+  return newestFirst.filter((item) => {
+    if (item.status === "healthy" || seen.has(item.protocol)) return false;
+    seen.add(item.protocol);
+    return true;
+  });
+}
+
 export function companionIncidents(pool: Pool) {
   return {
     async notes(id: string) {

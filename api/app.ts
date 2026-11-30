@@ -1,5 +1,8 @@
 import { companionActions } from "./companion-actions";
-import { companionIncidents } from "./companion-incidents";
+import {
+  companionIncidents,
+  summarizeProbeNotifications,
+} from "./companion-incidents";
 import type { companionHealth } from "./companion-health";
 import {
   CompanionError,
@@ -831,9 +834,7 @@ export async function createApp({
                 muted,
                 notifications: muted
                   ? []
-                  : (await health.history(id))
-                      .filter((item) => item.status !== "healthy")
-                      .slice(0, 10),
+                  : summarizeProbeNotifications(await health.history(id)),
               };
             } catch (error) {
               if (error instanceof CompanionError)
