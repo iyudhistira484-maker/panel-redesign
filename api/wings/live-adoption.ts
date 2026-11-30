@@ -6934,6 +6934,7 @@ async function main() {
               );
               const started = performance.now();
               for (let round = 0; round < 4; round++) {
+                if (round > 0) await delay(21_000);
                 await Promise.all(
                   Array.from({ length: 8 }, async (_, index) => {
                     const shared = index % 2 === 0;
@@ -6965,7 +6966,7 @@ async function main() {
               }
               const duration = Math.round(performance.now() - started);
               assert.ok(
-                duration < 15_000,
+                duration < 85_000,
                 `Companion read batch took ${duration}ms`,
               );
               const excess = await Promise.all(
@@ -6992,6 +6993,9 @@ async function main() {
             } finally {
               await isolated.close();
             }
+            console.log(
+              "::notice::Companion scoped soak completed; starting upstream fault checks",
+            );
             let fault = 429;
             const upstreamFault = createServer((_req, res) => {
               if (fault) res.writeHead(fault).end("private-upstream-error");
@@ -7020,7 +7024,11 @@ async function main() {
                   url: companionPath,
                   headers: ownerSession,
                 });
-                assert.equal(res.statusCode, 502);
+                assert.equal(
+                  res.statusCode,
+                  502,
+                  `Fixture upstream status ${fault || "timeout"}`,
+                );
                 assert.ok(
                   !res.payload.includes("private-upstream-error") &&
                     !res.payload.includes(legacyKey),
@@ -7080,7 +7088,7 @@ async function main() {
                 console.log(output.replaceAll(password, "[redacted]"));
             if (!failure.stdout && !failure.stderr && error instanceof Error) {
               console.error(
-                `Companion qualification failed: ${error.message.replaceAll(password, "[redacted]")}`,
+                `::error::Companion qualification failed: ${error.message.replaceAll(password, "[redacted]").replaceAll(legacyKey, "[redacted]").replaceAll(collaboratorKey, "[redacted]").replaceAll("%", "%25").replaceAll("\n", "%0A").replaceAll("\r", "%0D")}`,
               );
             }
             throw new Error("Disposable Wings browser contract failed");
