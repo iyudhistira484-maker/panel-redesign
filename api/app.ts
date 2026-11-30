@@ -853,6 +853,7 @@ export async function createApp({
       );
       for (const [method, path] of [
         ["POST", "quick-start"],
+        ["GET", "quick-start"],
         ["GET", "quick-start/:requestId"],
       ] as const) {
         app.route<{
@@ -871,11 +872,15 @@ export async function createApp({
             if (principal?.channel !== "session")
               return reply.code(401).send({ error: "unauthenticated" });
             const { id } = req.params;
-            const requestId =
-              method === "GET" ? req.params.requestId : req.body?.requestId;
+            const recovery = method === "GET" && path === "quick-start";
+            const requestId = recovery
+              ? ""
+              : method === "GET"
+                ? req.params.requestId
+                : req.body?.requestId;
             if (
               typeof requestId !== "string" ||
-              !UUID_V4.test(requestId) ||
+              (!recovery && !UUID_V4.test(requestId)) ||
               (method === "POST" &&
                 (req.body?.confirm !== true ||
                   Object.keys(req.body).length !== 2))
@@ -889,6 +894,8 @@ export async function createApp({
                 return reply.code(404).send({ error: "server_not_found" });
               if (!server.owner)
                 return reply.code(403).send({ error: "owner_required" });
+              if (recovery)
+                return { operation: await actions.pending(id, principal.id) };
               const status = await (method === "GET"
                 ? actions.check(id, requestId, principal.id, server.identifier)
                 : actions.start(

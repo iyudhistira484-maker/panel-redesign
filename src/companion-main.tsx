@@ -422,7 +422,7 @@ function Incidents({ id, owner }: { id: string; owner: boolean }) {
           <ul>
             {data.notes.map((item) => (
               <li key={item.id}>
-                {item.note}
+                <span>{item.note}</span>
                 <time dateTime={item.at}>{item.at}</time>
               </li>
             ))}
@@ -461,6 +461,31 @@ function QuickStart({ id }: { id: string }) {
     }>(),
     [busy, setBusy] = useState(false);
   const base = `companion/servers/${encodeURIComponent(id)}/quick-start`;
+  const [lookup, setLookup] = useState("loading");
+  const [retry, setRetry] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly restarts the lookup
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await request(base, {
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(8000),
+          ]),
+        });
+        if (!response.ok) throw new Error();
+        const { operation } = await response.json();
+        if (!controller.signal.aborted) {
+          setOperation(operation ?? undefined);
+          setLookup("ready");
+        }
+      } catch {
+        if (!controller.signal.aborted) setLookup("failed");
+      }
+    })();
+    return () => controller.abort();
+  }, [base, retry]);
   async function run(check: boolean) {
     const requestId = operation?.requestId ?? crypto.randomUUID();
     setBusy(true);
@@ -488,7 +513,19 @@ function QuickStart({ id }: { id: string }) {
   return (
     <section aria-label="Aksi cepat">
       <h2>Aksi cepat</h2>
-      {!operation && (
+      {lookup === "loading" && <p>Memeriksa permintaan mulai sebelumnya…</p>}
+      {lookup === "failed" && (
+        <button
+          type="button"
+          onClick={() => {
+            setLookup("loading");
+            setRetry(retry + 1);
+          }}
+        >
+          Coba muat ulang status aksi
+        </button>
+      )}
+      {lookup === "ready" && !operation && (
         <button type="button" disabled={busy} onClick={() => setConfirm(true)}>
           Mulai server
         </button>

@@ -81,6 +81,14 @@ export function companionActions(
   }
   return {
     check,
+    async pending(id: string, user: string) {
+      const [record] = await rows<{ requestId: string; status: State }>(
+        pool,
+        "SELECT request_id AS requestId, status FROM companion_quick_actions WHERE active_server=? AND actor_id=?",
+        [id, user],
+      );
+      return record ?? null;
+    },
     async start(
       id: string,
       requestId: string,

@@ -136,6 +136,18 @@ test("companion desktop and mobile mirror scoped Pterodactyl inventory", async (
           await expect
             .poll(() => wings.state(id), { timeout: 10000 })
             .toBe("running");
+          const conflict = await context.request.post(actionUrl, {
+            headers: { origin, "x-relay-request": "1" },
+            data: { requestId: crypto.randomUUID(), confirm: true },
+          });
+          expect(conflict.status()).toBe(409);
+          await page.reload();
+          await expect(
+            quick.getByText("Mulai belum terkonfirmasi."),
+          ).toBeVisible();
+          await expect(
+            quick.getByRole("button", { name: "Mulai server", exact: true }),
+          ).toHaveCount(0);
           await quick
             .getByRole("button", { name: "Periksa hasil mulai" })
             .click();
