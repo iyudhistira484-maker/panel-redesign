@@ -1,5 +1,7 @@
 # Production pilot: candidate intake and go/no-go
 
+> **Arsip — bukan rencana aktif.** Relay sekarang diarahkan sebagai [redesign dan ekstensi Pterodactyl](../product-plan.md), tanpa cutover controller.
+
 **Current decision: HOLD.** The single-workload HTTP staging rehearsal passed ([Foundation](https://github.com/iyudhistira484-maker/panel-redesign/actions/runs/45830395433)). It does not qualify any real workload. No production host, server, or node is authorized by this document.
 
 ## Candidate selection (read-only)

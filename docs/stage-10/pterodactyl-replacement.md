@@ -1,5 +1,7 @@
 # Keputusan penggantian Pterodactyl
 
+> **Arsip — bukan rencana aktif.** Relay sekarang diarahkan sebagai [redesign dan ekstensi Pterodactyl](../product-plan.md), tanpa cutover controller.
+
 Target: Relay mengambil alih fungsi Panel Pterodactyl; Wings tetap menjalankan workload. **Belum siap cutover produksi atau diklaim setara penuh.** Bukti staging tidak otomatis berlaku pada workload produksi, terutama untuk penulisan aktif, operasi destruktif, dan integrasi eksternal.
 
 | Area | Bukti yang tersedia | Syarat sebelum dinyatakan setara |

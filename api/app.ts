@@ -1,3 +1,8 @@
+import {
+  CompanionError,
+  companionInventory,
+  type CompanionCredentials,
+} from "./pterodactyl-companion";
 import { createReadStream } from "node:fs";
 import { PassThrough, type Readable } from "node:stream";
 import {
@@ -56,6 +61,7 @@ export type Options = {
   pepper: Buffer;
   deliverReset: (message: ResetMessage) => Promise<void>;
   wingsTestNode?: WingsNode;
+  pterodactylCompanion?: { origin: string; credentials: CompanionCredentials };
   applicationDispatchRequest?: typeof fetch;
   fixtureFileRequest?: typeof fetch;
   verifyApplicationDeletion?: (id: string) => Promise<boolean>;
@@ -127,6 +133,7 @@ export async function createApp({
   key,
   pepper,
   deliverReset,
+  pterodactylCompanion,
   wingsTestNode,
   applicationDispatchRequest,
   fixtureFileRequest,
@@ -706,6 +713,43 @@ export async function createApp({
       });
     return reply.clearCookie(sessionCookie, cookieSettings).code(204).send();
   });
+  if (pterodactylCompanion) {
+    const inventory = companionInventory(
+      pterodactylCompanion.origin,
+      pterodactylCompanion.credentials,
+    );
+    for (const url of [
+      "/api/v1/companion/servers",
+      "/api/v1/companion/servers/:id",
+    ])
+      app.get<{ Params: { id?: string } }>(
+        url,
+        { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+        async (req, reply) => {
+          const principal = await actor(
+            req.cookies[sessionCookie],
+            req.headers.authorization,
+          );
+          if (principal?.channel !== "session")
+            return reply.code(401).send({ error: "unauthenticated" });
+          const id = req.params.id;
+          if (id !== undefined && !UUID_V4.test(id))
+            return reply.code(404).send({ error: "server_not_found" });
+          try {
+            const items = await inventory(principal.id);
+            if (id === undefined) return { items };
+            return (
+              items.find((item) => item.id === id) ??
+              reply.code(404).send({ error: "server_not_found" })
+            );
+          } catch (error) {
+            if (error instanceof CompanionError)
+              return reply.code(error.status).send({ error: error.code });
+            throw error;
+          }
+        },
+      );
+  }
   app.get("/api/v1/account", async (req, reply) => {
     const principal = await actor(
       req.cookies[sessionCookie],

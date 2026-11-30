@@ -1,6 +1,8 @@
 # Relay Panel
 
-Relay adalah nama sementara untuk panel manajemen server yang independen dari Pterodactyl. Repositori ini baru berisi fondasi antarmuka: semua server, alamat, dan metrik yang tampil adalah data contoh. Tidak ada koneksi ke Wings atau basis data produksi.
+Relay adalah **redesign antarmuka dan pendamping Pterodactyl**, bukan pengganti Panel atau Wings. Pterodactyl tetap mengelola server dan izin. Relay akan menambahkan tampilan operasional dan fitur seperti Timeline Kesehatan. Pratinjau default masih menggunakan data contoh; backend dan kontrak Wings yang ada diuji terpisah di staging, tanpa koneksi produksi.
+
+Lihat [rencana produk aktif](docs/product-plan.md). Rencana penggantian Pterodactyl dan cutover lama bukan lagi target proyek.
 
 ## Jalankan pratinjau
 

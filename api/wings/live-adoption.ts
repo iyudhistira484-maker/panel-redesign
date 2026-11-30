@@ -403,8 +403,17 @@ async function main() {
       hop.close();
     }
   };
+  const companionKeys = new Map<string, string>();
   const relayFor = (configured: typeof node, database = pool) =>
     createApp({
+      ...(actual && configured === node
+        ? {
+            pterodactylCompanion: {
+              origin: "http://127.0.0.1:13202",
+              credentials: async (id: string) => companionKeys.get(id),
+            },
+          }
+        : {}),
       pool: database,
       origin,
       key: identityKey,
@@ -1553,6 +1562,81 @@ async function main() {
       assert.match(legacyKey, /^ptlc_[A-Za-z0-9]+$/);
       const legacyBase = "http://127.0.0.1:13202",
         relayBase = "http://127.0.0.1:13200";
+      companionKeys.set(owner, legacyKey);
+      const collaboratorKey = (
+        await fixtureScript("collaborator-client-key")
+      ).stdout.trim();
+      assert.match(collaboratorKey, /^ptlc_[A-Za-z0-9]+$/);
+      const companionPath = "/api/v1/companion/servers";
+      const sharedIdentity = process.env.RELAY_ADOPTION_COLLABORATOR_UUID;
+      assert.ok(sharedIdentity);
+      companionKeys.set(sharedIdentity, collaboratorKey);
+      for (const [session, token] of [
+        [ownerSession, legacyKey],
+        [collaborator, collaboratorKey],
+      ] as const) {
+        const upstream = await fetch(`${legacyBase}/api/client`, {
+          headers: { authorization: `Bearer ${token}` },
+        });
+        assert.equal(upstream.status, 200);
+        const expected = (await upstream.json()).data.map(
+          (entry: { attributes: { uuid: string; name: string } }) => ({
+            id: entry.attributes.uuid,
+            name: entry.attributes.name,
+          }),
+        );
+        const mirrored = await relay.inject({
+          url: companionPath,
+          headers: session,
+        });
+        assert.equal(mirrored.statusCode, 200);
+        assert.deepEqual(
+          mirrored
+            .json()
+            .items.map((item: { id: string; name: string }) => ({
+              id: item.id,
+              name: item.name,
+            })),
+          expected,
+        );
+        assert.ok(!mirrored.payload.includes(token));
+      }
+      assert.equal(
+        (
+          await relay.inject({
+            url: `${companionPath}/${uuid}`,
+            headers: ownerSession,
+          })
+        ).statusCode,
+        200,
+      );
+      assert.equal(
+        (
+          await relay.inject({
+            url: `${companionPath}/${second}`,
+            headers: collaborator,
+          })
+        ).statusCode,
+        404,
+      );
+      assert.equal(
+        (await relay.inject({ url: companionPath, headers: outsider }))
+          .statusCode,
+        403,
+      );
+      assert.equal(
+        (await relay.inject({ url: companionPath })).statusCode,
+        401,
+      );
+      companionKeys.delete(sharedIdentity);
+      assert.equal(
+        (await relay.inject({ url: companionPath, headers: collaborator }))
+          .statusCode,
+        403,
+      );
+      console.log(
+        "::notice::Companion inventory matched real Pterodactyl owner and collaborator scopes; unlinked and anonymous sessions denied",
+      );
       const profile = JSON.parse(
         (await fixtureScript("account-profile")).stdout,
       );

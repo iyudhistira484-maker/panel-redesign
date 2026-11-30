@@ -38,10 +38,10 @@ if (in_array(($argv[1] ?? ''), ['account-profile', 'collaborator-profile'], true
     echo json_encode($user, JSON_THROW_ON_ERROR);
     exit;
 }
-if (in_array(($argv[1] ?? ''), ['client-key', 'application-key', 'application-create-key'], true)) {
+if (in_array(($argv[1] ?? ''), ['client-key', 'collaborator-client-key', 'application-key', 'application-create-key'], true)) {
     $create = $argv[1] === 'application-create-key';
-    $application = $argv[1] !== 'client-key';
-    $account = DB::table('users')->where('email', $application ? 'outsider@example.test' : 'adoption@example.test')->first(['id']);
+    $application = str_starts_with($argv[1], 'application-');
+    $account = DB::table('users')->where('email', $application ? 'outsider@example.test' : ($argv[1] === 'collaborator-client-key' ? 'collaborator@example.test' : 'adoption@example.test'))->first(['id']);
     if (!$account) { throw new RuntimeException('Fixture account missing'); }
     $service = $app->make(\Pterodactyl\Services\Api\KeyCreationService::class);
     if ($application) {
