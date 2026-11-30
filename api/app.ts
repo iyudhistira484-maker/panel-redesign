@@ -1,3 +1,4 @@
+import { companionIncidents } from "./companion-incidents";
 import type { companionHealth } from "./companion-health";
 import {
   CompanionError,
@@ -752,6 +753,95 @@ export async function createApp({
           }
         },
       );
+    if (pterodactylCompanion.health) {
+      const incidents = companionIncidents(pool);
+      const health = pterodactylCompanion.health;
+      for (const [method, action] of [
+        ["GET", "incidents"],
+        ["GET", "incident-export"],
+        ["POST", "incident-note"],
+        ["POST", "incident-mute"],
+      ] as const) {
+        app.route<{ Params: { id: string }; Body: unknown }>({
+          method,
+          url: `/api/v1/companion/servers/:id/${action}`,
+          bodyLimit: 2048,
+          config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
+          handler: async (req, reply) => {
+            const principal = await actor(
+              req.cookies[sessionCookie],
+              req.headers.authorization,
+            );
+            if (principal?.channel !== "session")
+              return reply.code(401).send({ error: "unauthenticated" });
+            try {
+              const id = req.params.id;
+              const server = UUID_V4.test(id)
+                ? (await inventory(principal.id)).find((item) => item.id === id)
+                : undefined;
+              if (!server)
+                return reply.code(404).send({ error: "server_not_found" });
+              const input = req.body as Record<string, unknown> | undefined;
+              if (action === "incident-note") {
+                if (!server.owner)
+                  return reply
+                    .code(403)
+                    .send({ error: "incident_note_owner_required" });
+                if (
+                  !input ||
+                  Object.keys(input).length !== 1 ||
+                  typeof input.note !== "string" ||
+                  !input.note.trim() ||
+                  input.note.length > 500
+                )
+                  return reply.code(400).send({ error: "invalid_note" });
+                await incidents.add(id, principal.id, input.note.trim());
+                return reply.code(201).send({ status: "saved" });
+              }
+              if (action === "incident-mute") {
+                if (
+                  !input ||
+                  Object.keys(input).length !== 1 ||
+                  typeof input.muted !== "boolean"
+                )
+                  return reply
+                    .code(400)
+                    .send({ error: "invalid_notification_preference" });
+                await incidents.mute(id, principal.id, input.muted);
+                return { muted: input.muted };
+              }
+              const notes = await incidents.notes(id);
+              if (action === "incident-export")
+                return reply
+                  .header(
+                    "content-disposition",
+                    'attachment; filename="relay-incident.json"',
+                  )
+                  .header("x-content-type-options", "nosniff")
+                  .send({
+                    serverId: id,
+                    notes,
+                    activity: await health.history(id),
+                  });
+              const muted = await incidents.muted(id, principal.id);
+              return {
+                notes,
+                muted,
+                notifications: muted
+                  ? []
+                  : (await health.history(id))
+                      .filter((item) => item.status !== "healthy")
+                      .slice(0, 10),
+              };
+            } catch (error) {
+              if (error instanceof CompanionError)
+                return reply.code(error.status).send({ error: error.code });
+              throw error;
+            }
+          },
+        });
+      }
+    }
     for (const url of [
       "/api/v1/companion/servers",
       "/api/v1/companion/servers/:id",

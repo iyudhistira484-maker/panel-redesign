@@ -1,0 +1,2 @@
+DROP TABLE companion_notification_preferences;
+DROP TABLE companion_incident_notes;

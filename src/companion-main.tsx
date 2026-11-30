@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import "./companion.css";
 
 type Server = {
@@ -8,6 +8,7 @@ type Server = {
   description: string;
   state: string;
   panelUrl: string;
+  owner: boolean;
 };
 const request = (path: string, init?: RequestInit) =>
   fetch(`/api/v1/${path}`, {
@@ -264,7 +265,10 @@ function Dashboard({ expired }: { expired: () => void }) {
         </ul>
       )}
       {detail && visible.length === 1 && (
-        <HealthHistory id={id} attempt={attempt} />
+        <>
+          <HealthHistory id={id} attempt={attempt} />
+          <Incidents key={id} id={id} owner={visible[0].owner} />
+        </>
       )}
     </section>
   );
@@ -327,6 +331,123 @@ function HealthHistory({ id, attempt }: { id: string; attempt: number }) {
             </li>
           ))}
         </ol>
+      )}
+    </section>
+  );
+}
+function Incidents({ id, owner }: { id: string; owner: boolean }) {
+  const base = `companion/servers/${encodeURIComponent(id)}`;
+  const [data, setData] = useState<{
+    notes: { id: number; note: string; at: string }[];
+    muted: boolean;
+    notifications: Check[];
+  }>();
+  const [warning, setWarning] = useState(false),
+    [busy, setBusy] = useState(false),
+    [note, setNote] = useState("");
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const response = await request(`${base}/incidents`, {
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+            : undefined,
+        });
+        if (!response.ok) throw new Error();
+        const records = await response.json();
+        if (!signal?.aborted) {
+          setData(records);
+          setWarning(false);
+        }
+      } catch {
+        if (!signal?.aborted) {
+          setData(undefined);
+          setWarning(true);
+        }
+      }
+    },
+    [base],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+  async function save(action: string, body: object) {
+    setBusy(true);
+    setWarning(false);
+    try {
+      const response = await request(`${base}/${action}`, {
+        method: "POST",
+        headers: { "x-relay-request": "1", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error();
+      if (action === "incident-note") setNote("");
+      await load();
+    } catch {
+      setWarning(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section aria-label="Pusat Insiden">
+      <h2>Pusat Insiden</h2>
+      {warning && (
+        <p role="alert">
+          Data belum terkonfirmasi. Periksa sebelum mengulang tindakan.
+        </p>
+      )}
+      {data && (
+        <>
+          <a href={`/api/v1/${base}/incident-export`} download>
+            Ekspor ringkasan
+          </a>{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void save("incident-mute", { muted: !data.muted })}
+          >
+            {data.muted ? "Aktifkan notifikasi" : "Senyapkan notifikasi"}
+          </button>
+          <h3>Notifikasi dalam aplikasi</h3>
+          <output>
+            {data.muted
+              ? "Notifikasi disenyapkan."
+              : `${data.notifications.length} catatan gangguan.`}
+          </output>
+          <h3>Catatan penanganan</h3>
+          <ul>
+            {data.notes.map((item) => (
+              <li key={item.id}>
+                {item.note}
+                <time dateTime={item.at}>{item.at}</time>
+              </li>
+            ))}
+          </ul>
+          {owner && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy && note.trim()) void save("incident-note", { note });
+              }}
+            >
+              <label>
+                Catatan insiden
+                <textarea
+                  value={note}
+                  maxLength={500}
+                  onChange={(event) => setNote(event.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" disabled={busy}>
+                Simpan catatan
+              </button>
+            </form>
+          )}
+        </>
       )}
     </section>
   );

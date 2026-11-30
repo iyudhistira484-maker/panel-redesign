@@ -59,6 +59,7 @@ export function companionInventory(
       description: string;
       state: string;
       panelUrl: string;
+      owner: boolean;
     }[] = [];
     const seen = new Set<string>();
     const signal = AbortSignal.timeout(5000);
@@ -115,6 +116,7 @@ export function companionInventory(
             identifier: a.identifier,
             name: a.name,
             description: a.description,
+            owner: a.server_owner === true,
             panelUrl: new URL(`/server/${a.identifier}`, origin).href,
             state: a.is_suspended
               ? "suspended"

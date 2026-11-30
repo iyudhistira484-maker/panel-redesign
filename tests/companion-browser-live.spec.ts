@@ -14,6 +14,7 @@ test("companion desktop and mobile mirror scoped Pterodactyl inventory", async (
     process.env.RELAY_WINGS_BROWSER !== "1",
     "Disposable Pterodactyl staging only",
   );
+  test.setTimeout(55_000);
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
   const origin = "https://127.0.0.1:4443",
     base = `${origin}/companion/`;
@@ -75,6 +76,56 @@ test("companion desktop and mobile mirror scoped Pterodactyl inventory", async (
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
+      const incidents = page.getByRole("region", { name: "Pusat Insiden" });
+      const note = "Staging: pemeriksaan koneksi selesai.";
+      await expect(
+        incidents.getByText("2 catatan gangguan.", { exact: true }),
+      ).toBeVisible();
+      if (width === 1280) {
+        await incidents.getByLabel("Catatan insiden").fill(note);
+        await incidents.getByRole("button", { name: "Simpan catatan" }).click();
+        await expect(incidents.getByText(note, { exact: true })).toBeVisible();
+        await incidents
+          .getByRole("button", { name: "Senyapkan notifikasi" })
+          .click();
+        await expect(
+          incidents.getByText("Notifikasi disenyapkan.", { exact: true }),
+        ).toBeVisible();
+        const exportResult = await context.request.get(
+          `${origin}/api/v1/companion/servers/${id}/incident-export`,
+        );
+        expect(exportResult.headers()["content-disposition"]).toContain(
+          "attachment",
+        );
+        expect(await exportResult.json()).toMatchObject({
+          serverId: id,
+          notes: [expect.objectContaining({ note })],
+          activity: expect.arrayContaining([
+            expect.objectContaining({ status: "unreachable" }),
+          ]),
+        });
+      } else {
+        await expect(incidents.getByText(note, { exact: true })).toBeVisible();
+        await expect(
+          incidents.getByRole("button", { name: "Simpan catatan" }),
+        ).toHaveCount(0);
+        const headers = { origin, "x-relay-request": "1" };
+        expect(
+          (
+            await context.request.post(
+              `${origin}/api/v1/companion/servers/${id}/incident-note`,
+              { headers, data: { note: "unauthorized" } },
+            )
+          ).status(),
+        ).toBe(403);
+        expect(
+          (
+            await context.request.get(
+              `${origin}/api/v1/companion/servers/${second}/incident-export`,
+            )
+          ).status(),
+        ).toBe(404);
+      }
       if (width === 390) {
         await page.goto(`${base}#/server/${second}`);
         await expect(page.getByRole("alert")).toHaveText(
