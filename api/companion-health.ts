@@ -92,6 +92,9 @@ export function companionHealth(pool: Pool, targets: readonly Target[]) {
     }
   }
   return {
+    wait: async () => {
+      await active;
+    },
     sample() {
       active ??= collect().finally(() => {
         active = undefined;

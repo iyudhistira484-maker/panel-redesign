@@ -19,7 +19,8 @@
     "test:eggs": "tsx --test api/eggs/*.test.ts",
     "legacy:preflight": "tsx api/import/legacy-snapshot-cli.ts",
     "release:pilot": "tsx api/production-pilot-gate.ts",
-    "build:companion": "vite build --config vite.companion.config.ts"
+    "build:companion": "vite build --config vite.companion.config.ts",
+    "companion:staging": "tsx api/companion-staging.ts"
   },
   "repository": {
     "type": "git",

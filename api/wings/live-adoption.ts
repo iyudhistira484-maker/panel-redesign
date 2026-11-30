@@ -2768,6 +2768,31 @@ async function main() {
             `SELECT s.id,s.application_id,s.external_id,s.name,s.owner_id,s.node_id,a.id AS allocation,a.ip,a.port,p.phase FROM servers s JOIN allocations a ON a.id=s.allocation_id JOIN wings_provisions p ON p.server_id=s.id WHERE s.id IN (?,?,?) ORDER BY s.id`,
             [uuid, second, standalone.uuid],
           );
+        const companionState = async (db: typeof pool) => ({
+          probes: await rows(
+            db,
+            "SELECT server_id,protocol,status FROM companion_health_checks ORDER BY id",
+          ),
+          notes: await rows(
+            db,
+            "SELECT server_id,author_id,note FROM companion_incident_notes ORDER BY id",
+          ),
+          prefs: await rows(
+            db,
+            "SELECT server_id,user_id,muted FROM companion_notification_preferences ORDER BY server_id,user_id",
+          ),
+          actions: await rows(
+            db,
+            "SELECT server_id,request_id,actor_id,status FROM companion_quick_actions ORDER BY server_id,request_id",
+          ),
+        });
+        const expectedCompanion = await companionState(pool);
+        if (browser) {
+          assert.equal(expectedCompanion.probes.length, 6);
+          assert.equal(expectedCompanion.notes.length, 1);
+          assert.equal(expectedCompanion.prefs.length, 1);
+          assert.equal(expectedCompanion.actions.length, 1);
+        }
         const expectedPlacement = await placement(pool);
         assert.equal(expectedPlacement.length, 3);
         const sourceRoot = process.env.RELAY_WINGS_CONTRACT_DATA ?? "";
@@ -3850,6 +3875,7 @@ async function main() {
           db = stagingPool(destination.href);
           await migrate(db, "up");
           assert.deepEqual(await placement(db), expectedPlacement);
+          assert.deepEqual(await companionState(db), expectedCompanion);
           assert.deepEqual(
             await rows(
               db,
@@ -6875,6 +6901,50 @@ async function main() {
                     ? 435_000
                     : 255_000,
               },
+            );
+            const isolated = await createApp({
+              pool,
+              origin,
+              key: identityKey,
+              pepper,
+              deliverReset: mail.deliverReset,
+              pterodactylCompanion: {
+                origin: "http://127.0.0.1:13202",
+                credentials: async (id) => companionKeys.get(id),
+              },
+            });
+            try {
+              assert.equal(
+                (
+                  await isolated.inject({
+                    url: companionPath,
+                    headers: ownerSession,
+                  })
+                ).statusCode,
+                200,
+              );
+              assert.equal(
+                (
+                  await isolated.inject({
+                    url: `/api/v1/servers/${uuid}/runtime`,
+                    headers: ownerSession,
+                  })
+                ).statusCode,
+                404,
+              );
+            } finally {
+              await isolated.close();
+            }
+            const afterCompanionOff = await fetch(`${legacyBase}/api/client`, {
+              headers: { authorization: `Bearer ${legacyKey}` },
+              signal: AbortSignal.timeout(4000),
+            });
+            assert.equal(afterCompanionOff.status, 200);
+            assert.ok(
+              (await afterCompanionOff.json()).data.some(
+                (entry: { attributes: { uuid: string } }) =>
+                  entry.attributes.uuid === uuid,
+              ),
             );
             assert.equal(companionStartDispatches, 1);
             assert.equal(browserDropCount, 4);
