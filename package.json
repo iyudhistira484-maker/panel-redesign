@@ -22,7 +22,8 @@
     "build:companion": "vite build --config vite.companion.config.ts",
     "companion:staging": "tsx api/companion-staging.ts",
     "companion:candidate": "tsx api/companion-staging.ts",
-    "companion:schema-init": "tsx api/companion-schema-init.ts"
+    "companion:schema-init": "tsx api/companion-schema-init.ts",
+    "build:relay-main": "RELAY_MAIN_COMPANION=1 vite build"
   },
   "repository": {
     "type": "git",

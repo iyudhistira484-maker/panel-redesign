@@ -1,8 +1,21 @@
 import { StagingServers } from "./staging-servers";
 import { TotpEnrollment } from "./totp-enrollment";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useState,
+  type FormEvent,
+} from "react";
 import type { Locale } from "./i18n";
 import { Button, TextInput } from "./ui";
+
+declare const __RELAY_MAIN_COMPANION__: boolean;
+const MainInventory = __RELAY_MAIN_COMPANION__
+  ? lazy(() => import("./main-inventory"))
+  : null;
 
 const copy = {
   id: {
@@ -78,6 +91,7 @@ export function SignIn({
   const [phase, setPhase] = useState<
     "checking" | "login" | "challenge" | "signed"
   >("checking");
+  const expire = useCallback(() => setPhase("login"), []);
   const [name, setName] = useState("");
   const [canEnroll, setCanEnroll] = useState(false);
   const [enrolling, setEnrolling] = useState(false);
@@ -181,8 +195,14 @@ export function SignIn({
       {phase === "signed" ? (
         <>
           <p>{name}</p>
-          <StagingServers locale={locale} autoLoad={autoLoadServers} />
-          {canEnroll && (
+          {MainInventory ? (
+            <Suspense fallback={<p>Memuat inventaris…</p>}>
+              <MainInventory expired={expire} />
+            </Suspense>
+          ) : (
+            <StagingServers locale={locale} autoLoad={autoLoadServers} />
+          )}
+          {!MainInventory && canEnroll && (
             <TotpEnrollment locale={locale} onBusy={setEnrolling} />
           )}
           <Button onClick={leave} disabled={busy || enrolling}>

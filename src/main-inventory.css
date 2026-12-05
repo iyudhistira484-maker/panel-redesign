@@ -1,0 +1,43 @@
+.auth-layout:has(.main-inventory) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.auth-layout:has(.main-inventory) .auth-art {
+  display: none;
+}
+.main-inventory section {
+  margin-block: 1.5rem;
+}
+.main-inventory .heading,
+.main-inventory .filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: end;
+}
+.main-inventory .filters label {
+  display: grid;
+  gap: 0.375rem;
+}
+.main-inventory ul,
+.main-inventory ol {
+  list-style: none;
+  padding: 0;
+}
+.main-inventory li {
+  padding: 0.9rem;
+  margin-block: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.main-inventory time {
+  display: block;
+  color: var(--muted);
+}
+.main-inventory button {
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  color: var(--text);
+  background: var(--raised);
+}
