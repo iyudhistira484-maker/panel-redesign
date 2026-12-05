@@ -95,3 +95,113 @@ header button,
 .heading button {
   margin-left: auto;
 }
+:root {
+  --surface: #172725;
+  --raised: #214039;
+  --border: #354947;
+  --muted: #b3c6c2;
+  --text: #e7f1ef;
+}
+.companion-auth {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  margin: clamp(2rem, 8vh, 6rem) auto;
+  min-height: 29rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  overflow: hidden;
+  background: var(--surface);
+}
+.companion-auth-copy {
+  padding: clamp(1.25rem, 4vw, 3rem);
+}
+.companion-auth form {
+  margin: 1.5rem 0;
+}
+.companion-auth h1 {
+  font-size: clamp(2rem, 5vw, 3.5rem);
+  letter-spacing: -0.065em;
+}
+.companion-auth form button {
+  margin-top: 1rem;
+  width: 100%;
+}
+.companion-auth form label {
+  margin-top: 0.85rem;
+}
+.companion-kicker,
+.demo-badge {
+  font:
+    700 0.75rem ui-monospace,
+    monospace;
+  letter-spacing: 0.09em;
+  color: #a0f5dc;
+}
+.companion-auth-art {
+  position: relative;
+  border-left: 1px solid var(--border);
+  background:
+    radial-gradient(circle, #52706b55 1px, transparent 1px) 0 0 / 16px 16px,
+    #14211f;
+}
+.demo-badge {
+  padding: 0.4rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 2rem;
+}
+@media (max-width: 760px) {
+  .companion-auth {
+    grid-template-columns: 1fr;
+  }
+  .companion-auth-art {
+    min-height: 13rem;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+.auth-flow {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  padding: clamp(16px, 3vw, 48px);
+  pointer-events: none;
+}
+.auth-flow-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.auth-flow > svg {
+  display: block;
+  width: 100%;
+  color: var(--muted);
+}
+.auth-flow text {
+  fill: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.auth-link {
+  stroke: var(--muted);
+  opacity: 0.36;
+}
+.auth-step {
+  fill: var(--surface);
+  stroke: var(--border);
+}
+.auth-junction {
+  fill: var(--muted);
+}
+.auth-icon-tile {
+  fill: var(--raised);
+  stroke: var(--border);
+}
+.auth-signal,
+.auth-flow-toggle {
+  display: none;
+}

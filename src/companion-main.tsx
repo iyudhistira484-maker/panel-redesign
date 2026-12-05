@@ -1,3 +1,5 @@
+import { AuthFlow } from "./auth-flow";
+import { translate } from "./i18n";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import "./companion.css";
@@ -11,12 +13,79 @@ type Server = {
   owner: boolean;
   canQuickStart?: boolean;
 };
+const demo = new URLSearchParams(location.search).get("demo") === "1";
+const demoServers: Server[] = [
+  {
+    id: "survival",
+    name: "Survival SMP",
+    description: "Dunia utama komunitas Minecraft.",
+    state: "unknown",
+    panelUrl: "",
+    owner: false,
+  },
+  {
+    id: "lobby",
+    name: "Lobby Nusantara",
+    description: "Lobi dan akses awal pemain.",
+    state: "installing",
+    panelUrl: "",
+    owner: false,
+  },
+  {
+    id: "arsip",
+    name: "Arsip Musim 01",
+    description: "Dunia arsip untuk musim sebelumnya.",
+    state: "suspended",
+    panelUrl: "",
+    owner: false,
+  },
+];
+const demoChecks = [
+  { protocol: "http", status: "healthy", checkedAt: "2026-11-24T10:08:00Z" },
+  { protocol: "tcp", status: "healthy", checkedAt: "2026-11-24T10:07:00Z" },
+  {
+    protocol: "http",
+    status: "unreachable",
+    checkedAt: "2026-11-24T10:04:00Z",
+  },
+];
+async function demoRequest(path: string, method = "GET") {
+  if (method !== "GET") return new Response(null, { status: 405 });
+  if (path === "companion/servers")
+    return Response.json({ items: demoServers });
+  const server = demoServers.find(
+    (item) =>
+      path.startsWith(`companion/servers/${item.id}`) &&
+      path.split("/")[2] === item.id,
+  );
+  if (!server) return new Response(null, { status: 404 });
+  if (path.endsWith("/health"))
+    return Response.json({ items: server.id === "survival" ? demoChecks : [] });
+  if (path.endsWith("/incidents"))
+    return Response.json({
+      muted: false,
+      notifications: server.id === "survival" ? [demoChecks[2]] : [],
+      notes:
+        server.id === "survival"
+          ? [
+              {
+                id: 1,
+                note: "Contoh: koneksi pulih setelah pemeriksaan jaringan.",
+                at: "2026-11-24T10:09:00Z",
+              },
+            ]
+          : [],
+    });
+  return Response.json(server);
+}
 const request = (path: string, init?: RequestInit) =>
-  fetch(`/api/v1/${path}`, {
-    ...init,
-    signal: init?.signal ?? AbortSignal.timeout(8000),
-    cache: "no-store",
-  });
+  demo
+    ? demoRequest(path, init?.method)
+    : fetch(`/api/v1/${path}`, {
+        ...init,
+        signal: init?.signal ?? AbortSignal.timeout(8000),
+        cache: "no-store",
+      });
 const post = (path: string, data?: object) =>
   request(`auth/${path}`, {
     method: "POST",
@@ -89,35 +158,52 @@ function Companion() {
       ) : phase === "signed" ? (
         <Dashboard expired={() => setPhase("login")} />
       ) : (
-        <form onSubmit={submit}>
-          <h1>{phase === "challenge" ? "Verifikasi dua langkah" : "Masuk"}</h1>
-          {phase !== "challenge" && (
-            <label>
-              Email
-              <input
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-              />
-            </label>
-          )}
-          <label>
-            {phase === "challenge" ? "Kode verifikasi" : "Kata sandi"}
-            <input
-              type={phase === "challenge" ? "text" : "password"}
-              autoComplete={
-                phase === "challenge" ? "one-time-code" : "current-password"
-              }
-              value={secret}
-              onChange={(event) => setSecret(event.target.value)}
-              required
-            />
-          </label>
-          <button type="submit" disabled={busy}>
-            {phase === "challenge" ? "Verifikasi" : "Masuk"}
-          </button>
-        </form>
+        <div className="companion-auth">
+          <div className="companion-auth-copy">
+            <div className="companion-kicker">RELAY / AKSES WORKSPACE</div>
+            <form onSubmit={submit}>
+              <h1>
+                {phase === "challenge" ? "Verifikasi dua langkah" : "Masuk"}
+              </h1>
+              <p>
+                Masuk untuk melihat server, kesehatan layanan, dan riwayat
+                insiden.
+              </p>
+              {phase !== "challenge" && (
+                <label>
+                  Email
+                  <input
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    required
+                  />
+                </label>
+              )}
+              <label>
+                {phase === "challenge" ? "Kode verifikasi" : "Kata sandi"}
+                <input
+                  type={phase === "challenge" ? "text" : "password"}
+                  autoComplete={
+                    phase === "challenge" ? "one-time-code" : "current-password"
+                  }
+                  value={secret}
+                  onChange={(event) => setSecret(event.target.value)}
+                  required
+                />
+              </label>
+              <button type="submit" disabled={busy}>
+                {phase === "challenge" ? "Verifikasi" : "Masuk"}
+              </button>
+            </form>
+            <a className="demo-link" href="?demo=1#/">
+              Lihat demo dengan data contoh →
+            </a>
+          </div>
+          <aside className="companion-auth-art">
+            <AuthFlow t={(key) => translate("id", key)} />
+          </aside>
+        </div>
       )}
     </main>
   );
@@ -256,7 +342,7 @@ function Dashboard({ expired }: { expired: () => void }) {
                 {detail && <p>{item.description || "Tidak ada deskripsi."}</p>}
               </div>
               <span>{states[item.state]}</span>
-              {detail && (
+              {detail && item.panelUrl && (
                 <a href={item.panelUrl} target="_blank" rel="noreferrer">
                   Buka di Pterodactyl
                 </a>
@@ -405,16 +491,20 @@ function Incidents({ id, owner }: { id: string; owner: boolean }) {
       )}
       {data && (
         <>
-          <a href={`/api/v1/${base}/incident-export`} download>
-            Ekspor ringkasan
-          </a>{" "}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void save("incident-mute", { muted: !data.muted })}
-          >
-            {data.muted ? "Aktifkan notifikasi" : "Senyapkan notifikasi"}
-          </button>
+          {!demo && (
+            <a href={`/api/v1/${base}/incident-export`} download>
+              Ekspor ringkasan
+            </a>
+          )}{" "}
+          {!demo && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void save("incident-mute", { muted: !data.muted })}
+            >
+              {data.muted ? "Aktifkan notifikasi" : "Senyapkan notifikasi"}
+            </button>
+          )}
           <h3>Notifikasi dalam aplikasi</h3>
           <output>
             {data.muted
@@ -560,4 +650,23 @@ function QuickStart({ id }: { id: string }) {
   );
 }
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<Companion />);
+if (root)
+  createRoot(root).render(
+    demo ? (
+      <main>
+        <header>
+          <strong>Relay</strong>
+          <span className="demo-badge">DEMO · DATA CONTOH</span>
+          <a href="./">Kembali ke login</a>
+        </header>
+        <p>
+          Pratinjau baca-saja. Tidak terhubung ke Pterodactyl dan tidak mengirim
+          tindakan ke server.
+        </p>
+        <Dashboard expired={demoExpired} />
+      </main>
+    ) : (
+      <Companion />
+    ),
+  );
+function demoExpired() {}
